@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HaulRate — Lorry Distance &amp; Price Calculator (MYR)</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Compact White Lalamove-Style Topbar -->
+    <header class="topbar no-print">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none">
+              <rect x="2" y="6" width="16" height="12" rx="2.2" stroke="currentColor" stroke-width="2.2"/>
+              <path d="M18 10H23L26 13.5V18H18V10Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+              <circle cx="8" cy="20" r="2.4" fill="currentColor"/>
+              <circle cx="22" cy="20" r="2.4" fill="currentColor"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1 id="brandCompanyName">HaulRate</h1>
+            <span class="brand-tag">Lorry Distance &amp; Price Calculator · MYR</span>
+          </div>
+        </div>
+
+        <nav class="tab-nav" role="tablist" aria-label="Main sections">
+          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="calculator">
+            <span>Calculator</span>
+          </button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="pricelist" id="priceListTabBtn">
+            <span>Price List</span>
+          </button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="rates" id="ratesTabBtn">
+            <span>Rate Card</span>
+          </button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="quotes" id="quotesTabBtn">
+            <span>Saved Quotes</span>
+            <span class="tab-badge" id="savedQuotesCount">0</span>
+          </button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="access" id="accessTabBtn">
+            <span>Team &amp; Access</span>
+            <span class="tab-badge" id="teamMembersCount">1</span>
+          </button>
+        </nav>
+
+        <div class="user-switcher-wrap">
+          <button type="button" id="activeUserPill" class="user-pill" title="Active user & role">
+            <span class="user-avatar" id="activeUserAvatar">B</span>
+            <span class="user-pill-info">
+              <strong id="activeUserName">Business Owner</strong>
+              <small id="activeUserRole">Owner / Admin</small>
+            </span>
+          </button>
+          <button type="button" id="returnOwnerBtn" class="return-owner-btn hidden" title="Switch back to Owner">↩ Owner</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="main-container">
+      <!-- ==================== TAB 1: LALAMOVE-STYLE SPLIT CALCULATOR ==================== -->
+      <section id="tab-calculator" class="tab-panel active no-print" role="tabpanel">
+        <div class="lala-split">
+          <!-- LEFT PANEL: Lalamove-Style Booking & Options Drawer -->
+          <div class="booking-drawer">
+            <div class="drawer-scroll">
+              <!-- SERVICE MODE SWITCHER: Lorry Delivery vs Container Rental & Purchase -->
+              <div class="mode-switcher" role="tablist" aria-label="Service type">
+                <button type="button" class="mode-btn active" data-calc-mode="lorry" role="tab" aria-selected="true">
+                  <span>🚛 Lorry Delivery</span>
+                </button>
+                <button type="button" class="mode-btn" data-calc-mode="container" role="tab" aria-selected="false">
+                  <span>📦 Container Rental / Purchase</span>
+                </button>
+              </div>
+
+              <!-- SECTION 1: ROUTE (Connected Orange Dots Box) -->
+              <div class="drawer-section">
+                <div class="section-heading-row">
+                  <span class="section-label">ROUTE</span>
+                  <div class="trip-mini-pills" role="radiogroup" aria-label="Trip mode">
+                    <button type="button" class="mini-pill active" data-trip-type="one-way">One-Way</button>
+                    <button type="button" class="mini-pill" data-trip-type="round-empty">Return Empty</button>
+                    <button type="button" class="mini-pill" data-trip-type="round-loaded">Backload</button>
+                  </div>
+                </div>
+
+                <!-- Unified Grab / Lalamove Multi-Drop Route Box -->
+                <div class="lala-route-box">
+                  <!-- Pick-up Row -->
+                  <div class="route-row">
+                    <div class="route-rail">
+                      <span class="dot-pickup" aria-hidden="true"></span>
+                      <span class="rail-line" aria-hidden="true"></span>
+                    </div>
+                    <div class="route-input-wrap">
+                      <label class="sr-only" for="pickupInput">Pick-up location</label>
+                      <input
+                        type="text"
+                        id="pickupInput"
+                        class="route-input"
+                        placeholder="Pick-up location (search any address, building...)"
+                        autocomplete="off"
+                      />
+                    </div>
+                    <button type="button" id="swapRouteBtn" class="swap-btn" title="Reverse route order" aria-label="Reverse route order">⇅</button>
+                  </div>
+
+                  <!-- Dynamic Grab-Style Drop Points List (Drop 1, Drop 2, Drop 3...) -->
+                  <div id="dropPointsList" class="lala-stops-list"></div>
+
+                  <!-- Grab-Style "+ Add Drop Point" Footer inside Route Box -->
+                  <button type="button" id="addDropPointBtn" class="add-drop-row-btn">
+                    <span class="plus-circle">+</span>
+                    <span>Add Drop Point</span>
+                    <small class="add-drop-fee-tag" id="extraStopFeeHint">+RM 50 / extra drop</small>
+                  </button>
+                </div>
+
+                <!-- Route Controls Strip -->
+                <div class="route-toolbar">
+                  <span class="drops-counter-pill" id="dropsCounterLabel">1 drop point · 28 km total</span>
+                  <button type="button" id="recalcDistanceBtn" class="text-action-btn muted" title="Auto-calculate road distance across all drop points">
+                    ↻ Auto-calc road km
+                  </button>
+                </div>
+
+                <div class="distance-status" id="distanceStatus">
+                  <span class="status-dot"></span>
+                  <span id="distanceStatusText">Enter pick-up &amp; drop-off to calculate distance.</span>
+                </div>
+
+                <!-- Quick Highway Presets -->
+                <div class="presets-strip" id="routePresetsList"></div>
+              </div>
+
+              <!-- SECTION 2A: CHOOSE LORRY SIZE (Lorry Delivery Mode) -->
+              <div class="drawer-section" id="lorryVehicleSection">
+                <div class="section-heading-row">
+                  <span class="section-label">VEHICLE · LORRY SIZE</span>
+                  <div class="quick-rate-pill" title="Change RM per km rate for the selected lorry">
+                    <label for="quickPerKmInput"><span id="quickRateVehicleLabel">3-Ton</span>:</label>
+                    <div class="rate-inline-edit">
+                      <span>RM</span>
+                      <input type="number" id="quickPerKmInput" min="0" step="0.1" aria-label="Price per km in RM" />
+                      <span>/km</span>
+                    </div>
+                    <button type="button" id="openRateCardLink" class="inline-link">Edit all</button>
+                  </div>
+                </div>
+
+                <div class="lorry-grid" id="vehicleGrid" role="radiogroup" aria-label="Choose lorry size"></div>
+
+                <!-- Overload Alert (appears automatically if cargo exceeds lorry size) -->
+                <div id="overloadAlert" class="overload-alert hidden" role="alert">
+                  <div class="overload-content">
+                    <strong>Over Lorry Capacity:</strong>
+                    <span id="overloadMessage"></span>
+                  </div>
+                  <button type="button" id="upgradeVehicleBtn" class="btn-upgrade hidden"></button>
+                </div>
+              </div>
+
+              <!-- SECTION 2B: CONTAINER RENTAL / PURCHASE (Product Price List Mode) -->
+              <div class="drawer-section hidden" id="containerProductSection">
+                <div class="section-heading-row">
+                  <span class="section-label">CONTAINER RENTAL &amp; PURCHASE</span>
+                  <button type="button" id="editContainersLink" class="inline-link">Edit price list</button>
+                </div>
+
+                <!-- Deal Type Toggle: Rental vs Purchase -->
+                <div class="deal-type-pills" role="radiogroup" aria-label="Container deal type">
+                  <button type="button" class="deal-pill active" data-deal-type="rental">
+                    Container Rental <small id="minMonthsTag">(Min 6 mos)</small>
+                  </button>
+                  <button type="button" class="deal-pill" data-deal-type="purchase">
+                    Container Purchase
+                  </button>
+                </div>
+
+                <!-- Container Size Cards (20ft, 40ft, + custom) -->
+                <div class="lorry-grid" id="containerGrid" role="radiogroup" aria-label="Choose container size"></div>
+
+                <!-- Quantity & Rental Duration Controls -->
+                <div class="container-controls-grid">
+                  <div class="service-row container-mini-row">
+                    <div class="service-info">
+                      <span class="service-title">Quantity</span>
+                      <span class="service-sub">Units</span>
+                    </div>
+                    <div class="stepper-controls">
+                      <button type="button" class="stepper-btn" id="containerQtyMinus" aria-label="Decrease units">−</button>
+                      <span id="containerQtyVal" class="stepper-val tabular">1</span>
+                      <button type="button" class="stepper-btn" id="containerQtyPlus" aria-label="Increase units">+</button>
+                    </div>
+                  </div>
+
+                  <div class="service-row container-mini-row" id="rentalMonthsBox">
+                    <div class="service-info">
+                      <span class="service-title">Duration</span>
+                      <span class="service-sub" id="minMonthsHint">Min 6 months</span>
+                    </div>
+                    <div class="stepper-controls">
+                      <button type="button" class="stepper-btn" id="rentalMonthsMinus" aria-label="Decrease months">−</button>
+                      <span id="rentalMonthsVal" class="stepper-val tabular">6 mo</span>
+                      <button type="button" class="stepper-btn" id="rentalMonthsPlus" aria-label="Increase months">+</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Billing Basis Toggle (when Rental) -->
+                <div class="billing-mode-row" id="rentalBillingRow">
+                  <span class="sub-label">Rental rate basis:</span>
+                  <div class="trip-mini-pills">
+                    <button type="button" class="mini-pill active" data-billing-mode="per-month">Per Month</button>
+                    <button type="button" class="mini-pill" data-billing-mode="per-term">Per 6-Mo Term</button>
+                  </div>
+                </div>
+
+                <!-- Container Transport Option -->
+                <div class="speed-strip">
+                  <span class="sub-label">Container Transport (Delivery &amp; Pickup)</span>
+                  <div class="tier-pills" id="containerTransportGrid">
+                    <button type="button" class="tier-pill active" data-c-transport="klang-valley" id="kvTransportBtn">Klang Valley (RM 5,000)</button>
+                    <button type="button" class="tier-pill" data-c-transport="outstation">Outstation (+km)</button>
+                    <button type="button" class="tier-pill" data-c-transport="self-collect">Self-Collect (RM 0)</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- SECTION 3: ADDITIONAL SERVICES (DYNAMIC MANPOWER & ADD-ONS) -->
+              <div class="drawer-section">
+                <div class="section-heading-row">
+                  <span class="section-label">ADDITIONAL SERVICES · MANPOWER &amp; ADD-ONS</span>
+                  <button type="button" id="editServicesLink" class="inline-link">Edit / Add options</button>
+                </div>
+
+                <div class="service-list" id="dynamicServicesList"></div>
+
+                <!-- Delivery Speed Tier Pills (Lorry mode) -->
+                <div class="speed-strip" id="lorrySpeedStrip">
+                  <span class="sub-label">Delivery Speed</span>
+                  <div class="tier-pills" id="serviceTierGrid">
+                    <button type="button" class="tier-pill active" data-tier="standard">Standard</button>
+                    <button type="button" class="tier-pill" data-tier="express" id="expressTierMeta">Express (+25%)</button>
+                    <button type="button" class="tier-pill" data-tier="urgent-night" id="urgentTierMeta">Night Urgent (+40%)</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- SECTION 4: CARGO LOAD, TOLLS & TAX -->
+              <div class="drawer-section">
+                <div class="section-heading-row">
+                  <span class="section-label" id="cargoSectionLabel">CARGO LOAD, TOLLS &amp; CLIENT INFO</span>
+                </div>
+
+                <div id="lorryCargoBlock">
+                  <div class="compact-3-grid">
+                    <label class="field">
+                      <span>Weight (kg)</span>
+                      <input type="number" id="weightKgInput" min="0" step="50" value="1800" />
+                      <small class="field-hint" id="weightTonsHint">1.80 tons</small>
+                    </label>
+                    <label class="field">
+                      <span>Pallets</span>
+                      <input type="number" id="palletsInput" min="0" step="1" value="4" />
+                      <small class="field-hint" id="palletCapHint">of 6 max</small>
+                    </label>
+                    <label class="field">
+                      <span>Tolls (RM)</span>
+                      <input type="number" id="tollsInput" min="0" step="1" value="12" />
+                      <div class="mini-toll-chips">
+                        <button type="button" class="mini-chip" data-add-toll="20">+20</button>
+                        <button type="button" class="mini-chip" data-add-toll="50">+50</button>
+                        <button type="button" class="mini-chip" data-clear-toll="true">0</button>
+                      </div>
+                    </label>
+                  </div>
+
+                  <!-- Slim Capacity Utilization Bars -->
+                  <div class="slim-meters" style="margin-top: 10px;">
+                    <div class="meter-row">
+                      <div class="meter-label">
+                        <span>Weight Load</span>
+                        <span id="weightMeterText" class="tabular">1,800 / 3,000 kg (60%)</span>
+                      </div>
+                      <div class="meter-track"><div id="weightMeterBar" class="meter-fill"></div></div>
+                    </div>
+                    <div class="meter-row">
+                      <div class="meter-label">
+                        <span>Pallet Load</span>
+                        <span id="palletMeterText" class="tabular">4 / 6 pallets (67%)</span>
+                      </div>
+                      <div class="meter-track"><div id="palletMeterBar" class="meter-fill"></div></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Switches: Fuel & SST + Discount -->
+                <div class="compact-2-grid" style="margin-top: 12px;">
+                  <div class="check-stack">
+                    <label class="inline-check">
+                      <input type="checkbox" id="fuelSurchargeCheck" checked />
+                      <span>Fuel Surcharge (<strong id="fuelPctLabel">8%</strong>)</span>
+                    </label>
+                    <label class="inline-check">
+                      <input type="checkbox" id="sstCheck" checked />
+                      <span>Service Tax / SST (<strong id="sstPctLabel">6%</strong>)</span>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span>Discount</span>
+                    <div class="discount-row">
+                      <input type="number" id="discountValueInput" min="0" step="1" value="0" />
+                      <select id="discountTypeSelect" aria-label="Discount type">
+                        <option value="percent">%</option>
+                        <option value="fixed">RM</option>
+                      </select>
+                    </div>
+                  </label>
+                </div>
+
+                <div class="compact-2-grid" style="margin-top: 10px;">
+                  <label class="field">
+                    <span>Customer Name (Optional)</span>
+                    <input type="text" id="customerNameInput" placeholder="Company or contact" />
+                  </label>
+                  <label class="field">
+                    <span>Delivery Notes (Optional)</span>
+                    <input type="text" id="notesInput" placeholder="Loading dock, time, etc." />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- STICKY LALAMOVE-STYLE BOTTOM PRICE & ACTION FOOTER -->
+            <div class="drawer-footer">
+              <div class="footer-price-row">
+                <div>
+                  <span class="footer-total-label">Total Estimate</span>
+                  <div class="footer-total-amount tabular" id="grandTotalDisplay">RM 0.00</div>
+                  <div class="footer-meta tabular" id="footerMetaLine">28 km · 3-Ton Lorry (14 ft)</div>
+                </div>
+                <div class="footer-cta-group">
+                  <button type="button" id="saveQuoteBtn" class="btn-lala-primary">Save Quote</button>
+                  <div class="footer-sub-actions">
+                    <button type="button" id="copyWhatsappBtn" class="btn-lala-soft">WhatsApp</button>
+                    <button type="button" id="printQuoteBtn" class="btn-lala-soft">PDF</button>
+                    <button type="button" id="resetCalcBtn" class="btn-lala-soft" title="Reset calculator">Reset</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT PANEL: Interactive Street Map + Live Breakdown Sheet -->
+          <div class="map-stage" id="mapStage">
+            <!-- Top Interactive Google-Maps-Style Street Map -->
+            <div class="route-map-panel">
+              <div class="map-floating-pill">
+                <span class="map-pill-badge" id="quoteTripBadge">One-Way</span>
+                <span class="map-pill-route" id="quoteRoutePreview">Port Klang → Shah Alam</span>
+                <span class="map-pill-stat tabular" id="mapDriveBadge">28 km · ~35 min</span>
+              </div>
+
+              <div class="map-controls-bar">
+                <button type="button" id="mapRecenterBtn" class="map-ctrl-btn" title="Fit route in view">⌖ Fit Route</button>
+                <button type="button" id="mapStyleBtn" class="map-ctrl-btn" title="Switch street or satellite map">🗺 Street</button>
+                <button type="button" id="mapExpandBtn" class="map-ctrl-btn" title="Expand or collapse map">⤢ Expand Map</button>
+              </div>
+
+              <div class="map-drag-hint">Tip: Drag pins A / B on the map to adjust exact pickup or drop-off point</div>
+
+              <div class="map-canvas" id="routeMapContainer" aria-label="Interactive street route map"></div>
+            </div>
+
+            <!-- Live Itemized Breakdown Card -->
+            <div class="breakdown-panel">
+              <div class="breakdown-head">
+                <div>
+                  <h2>Fare Breakdown</h2>
+                  <p class="breakdown-sub" id="breakdownSubtitle">Live itemized MYR quote for your selected lorry</p>
+                </div>
+                <div class="unit-metrics-pills">
+                  <div class="unit-pill">
+                    <span>Distance</span>
+                    <strong class="tabular" id="metricDistance">0 km</strong>
+                  </div>
+                  <div class="unit-pill">
+                    <span>Effective / km</span>
+                    <strong class="tabular" id="metricPerKm">RM 0.00</strong>
+                  </div>
+                  <div class="unit-pill">
+                    <span>Per Pallet</span>
+                    <strong class="tabular" id="metricPerPallet">—</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div class="breakdown-items-list" id="quoteBreakdownList"></div>
+
+              <!-- Custom Price Controls (Add Custom Charges / Override Total) -->
+              <div class="custom-price-box" id="customPriceBox">
+                <div class="custom-price-head">
+                  <span class="section-label">CUSTOM PRICE ADJUSTMENTS</span>
+                  <button type="button" id="addCustomItemBtn" class="text-action-btn">
+                    <span class="plus-circle">+</span> Add Custom Charge / Rebate
+                  </button>
+                </div>
+
+                <div id="customItemsEditor" class="custom-items-editor"></div>
+
+                <div class="custom-override-row">
+                  <label class="inline-check">
+                    <input type="checkbox" id="customPriceToggle" />
+                    <span>Set Custom Agreed Final Price (RM)</span>
+                  </label>
+                  <div class="override-input-wrap" id="customPriceInputWrap">
+                    <span>RM</span>
+                    <input
+                      type="number"
+                      id="customPriceOverrideInput"
+                      min="0"
+                      step="1"
+                      placeholder="e.g. 1500"
+                      disabled
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div class="breakdown-totals">
+                <div class="b-total-row">
+                  <span>Subtotal</span>
+                  <span class="tabular" id="subtotalDisplay">RM 0.00</span>
+                </div>
+                <div class="b-total-row" id="sstRow">
+                  <span id="sstRowLabel">SST (6% on freight)</span>
+                  <span class="tabular" id="sstDisplay">RM 0.00</span>
+                </div>
+                <div class="b-total-row hidden" id="customOverrideRow">
+                  <span>Custom Price Adjustment</span>
+                  <span class="tabular" id="customOverrideAdjDisplay">RM 0.00</span>
+                </div>
+                <div class="b-total-row grand">
+                  <span id="grandTotalLabel">Grand Total (MYR)</span>
+                  <span class="tabular" id="grandTotalFooter">RM 0.00</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: OFFICIAL PRICE LIST (LINKED TO WHOLE APP) ==================== -->
+      <section id="tab-pricelist" class="tab-panel no-print" role="tabpanel">
+        <div class="page-wrap">
+          <div class="pricelist-hero">
+            <div>
+              <span class="section-label" style="color: var(--orange);">LIVE OFFICIAL PRICE LIST · MYR</span>
+              <h2 id="priceListCompanyTitle">HaulRate — Product &amp; Transport Price List</h2>
+              <p class="card-desc">Automatically linked with your Calculator and Rate Card. Click <strong>Quote →</strong> on any item to calculate instantly.</p>
+            </div>
+            <div class="header-actions">
+              <button type="button" id="copyPriceListWaBtn" class="btn-lala-primary sm">Copy for WhatsApp</button>
+              <button type="button" id="printPriceListBtn" class="btn-ghost-sm">Print / PDF</button>
+              <button type="button" id="priceListEditRatesBtn" class="btn-ghost-sm">Edit Prices →</button>
+            </div>
+          </div>
+
+          <div id="priceListContent" class="pricelist-sections"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: RATE CARD & RM/KM SETTINGS ==================== -->
+      <section id="tab-rates" class="tab-panel no-print" role="tabpanel">
+        <div class="page-wrap">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Lorry Rate Card (Base Fare &amp; Price per km)</h2>
+                <p class="card-desc">Edit any lorry base fare or RM/km rate — updates the calculator immediately and saves automatically.</p>
+              </div>
+              <div class="header-actions">
+                <button type="button" id="addVehicleBtn" class="btn-lala-primary sm">+ Add Lorry Size</button>
+                <button type="button" id="exportRatesBtn" class="btn-ghost-sm">Export JSON</button>
+                <label class="btn-ghost-sm file-import-btn">
+                  Import JSON
+                  <input type="file" id="importRatesInput" accept="application/json" hidden />
+                </label>
+                <button type="button" id="resetRatesBtn" class="btn-danger-ghost">Reset Defaults</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="rate-table">
+                <thead>
+                  <tr>
+                    <th>Lorry Size</th>
+                    <th>Base Fare (RM)</th>
+                    <th>Free km</th>
+                    <th>Price / km (RM)</th>
+                    <th>Max kg</th>
+                    <th>Max Pallets</th>
+                    <th>Overweight (RM/100kg)</th>
+                    <th>Extra Pallet (RM)</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="rateCardVehiclesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Editable Container Rental & Purchase Price List -->
+          <div class="card" id="containerRateCardSection">
+            <div class="card-header">
+              <div>
+                <h2>Container Rental &amp; Purchase Price List</h2>
+                <p class="card-desc">Pre-loaded from your current product price list (20ft &amp; 40ft Rental min 6 months, Klang Valley Delivery &amp; Pickup RM 5,000, Purchase).</p>
+              </div>
+              <div class="header-actions">
+                <button type="button" id="addContainerBtn" class="btn-lala-primary sm">+ Add Container Size</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="rate-table services-rate-table">
+                <thead>
+                  <tr>
+                    <th>Container Item</th>
+                    <th>Dimensions</th>
+                    <th>Rental Price (RM)</th>
+                    <th>Purchase Price (RM)</th>
+                    <th>Klang Valley Delivery &amp; Pickup (RM)</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="rateCardContainersBody"></tbody>
+              </table>
+            </div>
+
+            <div class="container-rules-strip">
+              <label class="field">
+                <span>Minimum Rental (Months)</span>
+                <input type="number" data-crule="minRentalMonths" min="1" step="1" />
+              </label>
+              <label class="field">
+                <span>Rental Price Basis</span>
+                <select data-crule="rentalBillingMode">
+                  <option value="per-month">Per Month (× Months)</option>
+                  <option value="per-term">Per Minimum Term (e.g. per 6 mos)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Klang Valley Radius (km)</span>
+                <input type="number" data-crule="kvIncludedKm" min="0" step="5" />
+              </label>
+              <label class="field">
+                <span>Outstation Extra Rate (RM / km)</span>
+                <input type="number" data-crule="outstationPerKmRate" min="0" step="0.5" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Editable Additional Services & Add-On Catalog -->
+          <div class="card" id="servicesRateCardSection">
+            <div class="card-header">
+              <div>
+                <h2>Manpower &amp; Additional Service Options (Add, Edit or Remove)</h2>
+                <p class="card-desc">Customize which services appear in the calculator. Pick from suggested options or create your own.</p>
+              </div>
+              <div class="header-actions">
+                <button type="button" id="addCustomServiceBtn" class="btn-lala-primary sm">+ Add Custom Option</button>
+              </div>
+            </div>
+
+            <!-- Suggested Options Quick-Add Bar -->
+            <div class="suggested-addons-bar">
+              <div class="suggested-addons-label">Suggested options to add:</div>
+              <div id="suggestedServicesList" class="suggested-chips-wrap"></div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="rate-table services-rate-table">
+                <thead>
+                  <tr>
+                    <th>Service Name</th>
+                    <th>Description</th>
+                    <th>Pricing Mode</th>
+                    <th>Rate (RM or %)</th>
+                    <th>Unit (for Stepper)</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="rateCardServicesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="rates-two-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Multi-Stop, Round-Trip, Speed &amp; Tax Rules</h2>
+                  <p class="card-desc">Adjust drop fees, return-trip percentages, express surcharges, fuel, and SST.</p>
+                </div>
+              </div>
+
+              <div class="settings-form-grid">
+                <label class="field">
+                  <span>Extra Stop / Drop Fee (RM)</span>
+                  <input type="number" data-rule="extraStopFee" min="0" step="5" />
+                </label>
+                <label class="field">
+                  <span>Return Empty Rate (% of km fare)</span>
+                  <input type="number" data-rule="returnEmptyPercent" min="0" max="100" step="5" />
+                </label>
+                <label class="field">
+                  <span>Return Backload Rate (% of km fare)</span>
+                  <input type="number" data-rule="returnLoadedPercent" min="0" max="100" step="5" />
+                </label>
+                <label class="field">
+                  <span>Express / Same-Day Surcharge (%)</span>
+                  <input type="number" data-rule="expressSurchargePercent" min="0" max="200" step="1" />
+                </label>
+                <label class="field">
+                  <span>Night Urgent Surcharge (%)</span>
+                  <input type="number" data-rule="urgentNightSurchargePercent" min="0" max="200" step="1" />
+                </label>
+                <label class="field">
+                  <span>Fuel Surcharge (%)</span>
+                  <input type="number" data-rule="fuelSurchargePercent" min="0" max="100" step="0.5" />
+                </label>
+                <label class="field">
+                  <span>Service Tax / SST (%)</span>
+                  <input type="number" data-rule="sstPercent" min="0" max="50" step="0.5" />
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Company Profile (For Quotes)</h2>
+                  <p class="card-desc">Appears on your WhatsApp messages and printed PDF quotations.</p>
+                </div>
+              </div>
+
+              <div class="settings-form-stack">
+                <label class="field">
+                  <span>Business Name</span>
+                  <input type="text" data-company="name" />
+                </label>
+                <label class="field">
+                  <span>Phone / WhatsApp</span>
+                  <input type="text" data-company="phone" />
+                </label>
+                <label class="field">
+                  <span>Email Address</span>
+                  <input type="email" data-company="email" />
+                </label>
+                <label class="field">
+                  <span>SSM Registration No.</span>
+                  <input type="text" data-company="regNo" />
+                </label>
+                <label class="field">
+                  <span>Quote Prefix</span>
+                  <input type="text" data-company="quotePrefix" maxlength="8" />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: SAVED QUOTES ==================== -->
+      <section id="tab-quotes" class="tab-panel no-print" role="tabpanel">
+        <div class="page-wrap">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Saved Quotations</h2>
+                <p class="card-desc">Reload any saved lorry quote into the calculator or share via WhatsApp.</p>
+              </div>
+              <button type="button" id="clearQuotesBtn" class="btn-danger-ghost">Clear History</button>
+            </div>
+            <div id="savedQuotesList" class="saved-quotes-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: TEAM & USER ACCESS ==================== -->
+      <section id="tab-access" class="tab-panel no-print" role="tabpanel">
+        <div class="page-wrap">
+          <div class="access-top-grid">
+            <!-- Invite Form Card -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Invite Team Members &amp; Customers</h2>
+                  <p class="card-desc">Add staff or clients and generate a shareable invite link with role-based permissions.</p>
+                </div>
+              </div>
+
+              <form id="inviteMemberForm" class="invite-form">
+                <div class="compact-2-grid">
+                  <label class="field">
+                    <span>Full Name</span>
+                    <input type="text" id="inviteNameInput" placeholder="e.g. Amirul Hakim" required />
+                  </label>
+                  <label class="field">
+                    <span>Email or WhatsApp Phone</span>
+                    <input type="text" id="inviteContactInput" placeholder="e.g. amirul@company.my / +6012..." required />
+                  </label>
+                </div>
+                <div class="invite-role-row">
+                  <label class="field flex-1">
+                    <span>Access Role</span>
+                    <select id="inviteRoleSelect">
+                      <option value="dispatcher">Dispatcher / Sales (Calculate, Custom Price &amp; Save Quotes)</option>
+                      <option value="viewer">Customer / Viewer (Estimate Prices Only · Rates Hidden)</option>
+                      <option value="owner">Owner / Admin (Full Access &amp; Rate Card Edit)</option>
+                    </select>
+                  </label>
+                  <button type="submit" class="btn-lala-primary">Generate Invite Link</button>
+                </div>
+              </form>
+
+              <!-- Latest Invite Link Banner -->
+              <div id="latestInviteBox" class="latest-invite-box hidden">
+                <div class="latest-invite-title">Invite link ready for <strong id="latestInviteName"></strong>:</div>
+                <div class="invite-link-row">
+                  <input type="text" id="latestInviteUrlInput" readonly />
+                  <button type="button" id="copyInviteLinkBtn" class="btn-lala-primary sm">Copy Link</button>
+                  <button type="button" id="copyInviteWaBtn" class="btn-ghost-sm">WhatsApp Invite</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Role Permissions Guide -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Role Permissions</h2>
+                  <p class="card-desc">Control who can change your RM/km rates or add custom charges.</p>
+                </div>
+              </div>
+              <div class="roles-guide-list">
+                <div class="role-guide-item">
+                  <span class="role-badge role-owner">Owner / Admin</span>
+                  <p>Full access: edit lorry base fares &amp; RM/km rates, set custom prices, save quotes, and invite/remove users.</p>
+                </div>
+                <div class="role-guide-item">
+                  <span class="role-badge role-dispatcher">Dispatcher / Sales</span>
+                  <p>Calculate routes, add custom charges or agreed prices, save &amp; share WhatsApp/PDF quotes. Master rate card is locked.</p>
+                </div>
+                <div class="role-guide-item">
+                  <span class="role-badge role-viewer">Customer / Viewer</span>
+                  <p>Self-service lorry price estimator only. Rate card settings, custom overrides, and team access are hidden.</p>
+                </div>
+              </div>
+              <div class="local-sync-note">
+                <strong>Note:</strong> Invites &amp; roles are stored locally in this browser right now. Use <em>Preview As</em> below to test each role immediately, or deploy with a cloud database (e.g. Supabase) for live multi-device login.
+              </div>
+            </div>
+          </div>
+
+          <!-- Team Roster Table -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Authorized Users &amp; Pending Invites</h2>
+                <p class="card-desc">Change roles, copy invite links, suspend access, or click <em>Preview As</em> to see their view.</p>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="rate-table access-table">
+                <thead>
+                  <tr>
+                    <th>Member</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Invite Code</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="teamMembersTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Invite Acceptance Modal (shown when opening #invite=... link) -->
+      <div id="inviteModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inviteModalTitle">
+        <div class="modal-card">
+          <span class="role-badge role-dispatcher" id="inviteModalRoleBadge">Dispatcher / Sales</span>
+          <h2 id="inviteModalTitle">You've been invited!</h2>
+          <p id="inviteModalDesc"></p>
+          <div class="modal-actions">
+            <button type="button" id="acceptInviteBtn" class="btn-lala-primary">Accept &amp; Enter Workspace</button>
+            <button type="button" id="dismissInviteBtn" class="btn-ghost-sm">Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== PRINT QUOTATION SHEET ==================== -->
+      <section id="printQuotationSheet" class="print-only" aria-hidden="true"></section>
+    </main>
+
+    <!-- Google-Maps-Style Live Place Autocomplete Dropdown -->
+    <div id="placesDropdown" class="places-dropdown hidden" role="listbox" aria-label="Location suggestions"></div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

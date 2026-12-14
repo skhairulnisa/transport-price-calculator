@@ -1,0 +1,2873 @@
+import {
+  ROUTE_PRESETS,
+  DEFAULT_SERVICES,
+  SUGGESTED_SERVICES,
+  getVehicleSvg,
+} from './defaults.js';
+import {
+  calculateFreightQuote,
+  calculateContainerQuote,
+  buildWhatsAppSummary,
+  formatRM,
+  sanitizePositive,
+} from './calculator.js';
+import {
+  matchLocalLocation,
+  estimateLocalLegDistance,
+} from './locations.js';
+import {
+  getLocalPlaceSuggestions,
+  searchMalaysiaPlaces,
+  resolvePlaceCoords,
+  reverseGeocodeCoords,
+  fetchRoadRoute,
+} from './places.js';
+import { InteractiveRouteMap } from './map.js';
+import {
+  ROLES,
+  loadAccessState,
+  saveAccessState,
+  getCurrentUser,
+  getUserPermissions,
+  generateInviteCode,
+  buildInviteUrl,
+  parseInviteFromHash,
+} from './access.js';
+import {
+  loadRateCard,
+  saveRateCard,
+  resetRateCardStorage,
+  loadSavedQuotes,
+  saveQuotesList,
+  nextQuoteNumber,
+} from './storage.js';
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function createInitialCalcState() {
+  return {
+    calcMode: 'lorry', // 'lorry' | 'container'
+    pickup: 'Port Klang (Northport / Westports)',
+    pickupCoords: { lat: 3.0007, lng: 101.3928 },
+    dropPoints: [
+      {
+        id: 'drop-1',
+        location: 'Shah Alam',
+        coords: { lat: 3.0738, lng: 101.5183 },
+        type: 'dropoff',
+        legKm: 28,
+      },
+    ],
+    tripType: 'one-way',
+    vehicleId: '3ton',
+    containerId: '20ft',
+    containerDealType: 'rental',
+    containerQty: 1,
+    rentalMonths: 6,
+    rentalBillingMode: 'per-month',
+    containerTransportMode: 'klang-valley',
+    weightKg: 1800,
+    pallets: 4,
+    cbm: 0,
+    serviceTier: 'standard',
+    serviceValues: {},
+    tolls: 12,
+    includeFuelSurcharge: true,
+    includeSst: true,
+    discountType: 'percent',
+    discountValue: 0,
+    customItems: [],
+    customPriceEnabled: false,
+    customPriceOverride: '',
+    customerName: '',
+    notes: '',
+  };
+}
+
+let rateCard = loadRateCard();
+let savedQuotes = loadSavedQuotes();
+let accessState = loadAccessState();
+let calcState = createInitialCalcState();
+let lastComputedQuote = null;
+let lastRouteGeometry = null;
+let lastRealDurationMin = null;
+let distanceLookupToken = 0;
+let routeMap = null;
+let pendingIncomingInvite = null;
+let latestInvitedMember = null;
+
+// Autocomplete controller state
+let activeAutocomplete = {
+  inputEl: null,
+  role: null, // 'pickup' | 'drop'
+  dropIndex: -1,
+  items: [],
+  highlightedIdx: -1,
+  abortController: null,
+  debounceTimer: null,
+};
+
+// ==================== DOM REFERENCES ====================
+const dom = {
+  brandCompanyName: document.getElementById('brandCompanyName'),
+  tabButtons: document.querySelectorAll('.tab-btn'),
+  tabPanels: document.querySelectorAll('.tab-panel'),
+  priceListTabBtn: document.getElementById('priceListTabBtn'),
+  ratesTabBtn: document.getElementById('ratesTabBtn'),
+  quotesTabBtn: document.getElementById('quotesTabBtn'),
+  accessTabBtn: document.getElementById('accessTabBtn'),
+  savedQuotesCount: document.getElementById('savedQuotesCount'),
+  teamMembersCount: document.getElementById('teamMembersCount'),
+  activeUserPill: document.getElementById('activeUserPill'),
+  activeUserAvatar: document.getElementById('activeUserAvatar'),
+  activeUserName: document.getElementById('activeUserName'),
+  activeUserRole: document.getElementById('activeUserRole'),
+  returnOwnerBtn: document.getElementById('returnOwnerBtn'),
+  placesDropdown: document.getElementById('placesDropdown'),
+
+  // Mode Switcher & Container Controls
+  modeBtns: document.querySelectorAll('[data-calc-mode]'),
+  lorryVehicleSection: document.getElementById('lorryVehicleSection'),
+  containerProductSection: document.getElementById('containerProductSection'),
+  lorrySpeedStrip: document.getElementById('lorrySpeedStrip'),
+  lorryCargoBlock: document.getElementById('lorryCargoBlock'),
+  cargoSectionLabel: document.getElementById('cargoSectionLabel'),
+  editContainersLink: document.getElementById('editContainersLink'),
+  dealTypeBtns: document.querySelectorAll('[data-deal-type]'),
+  minMonthsTag: document.getElementById('minMonthsTag'),
+  minMonthsHint: document.getElementById('minMonthsHint'),
+  containerGrid: document.getElementById('containerGrid'),
+  containerQtyMinus: document.getElementById('containerQtyMinus'),
+  containerQtyPlus: document.getElementById('containerQtyPlus'),
+  containerQtyVal: document.getElementById('containerQtyVal'),
+  rentalMonthsBox: document.getElementById('rentalMonthsBox'),
+  rentalBillingRow: document.getElementById('rentalBillingRow'),
+  rentalMonthsMinus: document.getElementById('rentalMonthsMinus'),
+  rentalMonthsPlus: document.getElementById('rentalMonthsPlus'),
+  rentalMonthsVal: document.getElementById('rentalMonthsVal'),
+  billingModeBtns: document.querySelectorAll('[data-billing-mode]'),
+  containerTransportBtns: document.querySelectorAll('[data-c-transport]'),
+  kvTransportBtn: document.getElementById('kvTransportBtn'),
+
+  // Route (Grab-style Multi-Drop)
+  routePresetsList: document.getElementById('routePresetsList'),
+  tripTypeBtns: document.querySelectorAll('[data-trip-type]'),
+  pickupInput: document.getElementById('pickupInput'),
+  swapRouteBtn: document.getElementById('swapRouteBtn'),
+  dropPointsList: document.getElementById('dropPointsList'),
+  addDropPointBtn: document.getElementById('addDropPointBtn'),
+  dropsCounterLabel: document.getElementById('dropsCounterLabel'),
+  extraStopFeeHint: document.getElementById('extraStopFeeHint'),
+  recalcDistanceBtn: document.getElementById('recalcDistanceBtn'),
+  distanceStatus: document.getElementById('distanceStatus'),
+  distanceStatusText: document.getElementById('distanceStatusText'),
+  quickPerKmInput: document.getElementById('quickPerKmInput'),
+  quickRateVehicleLabel: document.getElementById('quickRateVehicleLabel'),
+  openRateCardLink: document.getElementById('openRateCardLink'),
+
+  // Vehicles
+  vehicleGrid: document.getElementById('vehicleGrid'),
+
+  // Cargo
+  weightKgInput: document.getElementById('weightKgInput'),
+  weightTonsHint: document.getElementById('weightTonsHint'),
+  palletsInput: document.getElementById('palletsInput'),
+  palletCapHint: document.getElementById('palletCapHint'),
+  weightMeterText: document.getElementById('weightMeterText'),
+  weightMeterBar: document.getElementById('weightMeterBar'),
+  palletMeterText: document.getElementById('palletMeterText'),
+  palletMeterBar: document.getElementById('palletMeterBar'),
+  overloadAlert: document.getElementById('overloadAlert'),
+  overloadMessage: document.getElementById('overloadMessage'),
+  upgradeVehicleBtn: document.getElementById('upgradeVehicleBtn'),
+
+  // Dynamic Services & Financials
+  dynamicServicesList: document.getElementById('dynamicServicesList'),
+  editServicesLink: document.getElementById('editServicesLink'),
+  tierBtns: document.querySelectorAll('[data-tier]'),
+  expressTierMeta: document.getElementById('expressTierMeta'),
+  urgentTierMeta: document.getElementById('urgentTierMeta'),
+  tollsInput: document.getElementById('tollsInput'),
+  discountValueInput: document.getElementById('discountValueInput'),
+  discountTypeSelect: document.getElementById('discountTypeSelect'),
+  fuelSurchargeCheck: document.getElementById('fuelSurchargeCheck'),
+  sstCheck: document.getElementById('sstCheck'),
+  fuelPctLabel: document.getElementById('fuelPctLabel'),
+  sstPctLabel: document.getElementById('sstPctLabel'),
+  customerNameInput: document.getElementById('customerNameInput'),
+  notesInput: document.getElementById('notesInput'),
+
+  // Footer & Right Map/Breakdown Panel
+  mapStage: document.getElementById('mapStage'),
+  mapRecenterBtn: document.getElementById('mapRecenterBtn'),
+  mapStyleBtn: document.getElementById('mapStyleBtn'),
+  mapExpandBtn: document.getElementById('mapExpandBtn'),
+  grandTotalDisplay: document.getElementById('grandTotalDisplay'),
+  footerMetaLine: document.getElementById('footerMetaLine'),
+  quoteTripBadge: document.getElementById('quoteTripBadge'),
+  quoteRoutePreview: document.getElementById('quoteRoutePreview'),
+  mapDriveBadge: document.getElementById('mapDriveBadge'),
+  routeMapContainer: document.getElementById('routeMapContainer'),
+  breakdownSubtitle: document.getElementById('breakdownSubtitle'),
+  metricDistance: document.getElementById('metricDistance'),
+  metricPerKm: document.getElementById('metricPerKm'),
+  metricPerPallet: document.getElementById('metricPerPallet'),
+  quoteBreakdownList: document.getElementById('quoteBreakdownList'),
+  customPriceBox: document.getElementById('customPriceBox'),
+  addCustomItemBtn: document.getElementById('addCustomItemBtn'),
+  customItemsEditor: document.getElementById('customItemsEditor'),
+  customPriceToggle: document.getElementById('customPriceToggle'),
+  customPriceInputWrap: document.getElementById('customPriceInputWrap'),
+  customPriceOverrideInput: document.getElementById('customPriceOverrideInput'),
+  customOverrideRow: document.getElementById('customOverrideRow'),
+  customOverrideAdjDisplay: document.getElementById('customOverrideAdjDisplay'),
+  grandTotalLabel: document.getElementById('grandTotalLabel'),
+  subtotalDisplay: document.getElementById('subtotalDisplay'),
+  sstRow: document.getElementById('sstRow'),
+  sstRowLabel: document.getElementById('sstRowLabel'),
+  sstDisplay: document.getElementById('sstDisplay'),
+  grandTotalFooter: document.getElementById('grandTotalFooter'),
+  saveQuoteBtn: document.getElementById('saveQuoteBtn'),
+  copyWhatsappBtn: document.getElementById('copyWhatsappBtn'),
+  printQuoteBtn: document.getElementById('printQuoteBtn'),
+  resetCalcBtn: document.getElementById('resetCalcBtn'),
+
+  // Unified Price List Tab
+  priceListCompanyTitle: document.getElementById('priceListCompanyTitle'),
+  priceListContent: document.getElementById('priceListContent'),
+  copyPriceListWaBtn: document.getElementById('copyPriceListWaBtn'),
+  printPriceListBtn: document.getElementById('printPriceListBtn'),
+  priceListEditRatesBtn: document.getElementById('priceListEditRatesBtn'),
+
+  // Rate Card Tab
+  rateCardVehiclesBody: document.getElementById('rateCardVehiclesBody'),
+  rateCardContainersBody: document.getElementById('rateCardContainersBody'),
+  containerRateCardSection: document.getElementById('containerRateCardSection'),
+  addContainerBtn: document.getElementById('addContainerBtn'),
+  containerRuleInputs: document.querySelectorAll('[data-crule]'),
+  rateCardServicesBody: document.getElementById('rateCardServicesBody'),
+  suggestedServicesList: document.getElementById('suggestedServicesList'),
+  addCustomServiceBtn: document.getElementById('addCustomServiceBtn'),
+  servicesRateCardSection: document.getElementById('servicesRateCardSection'),
+  addVehicleBtn: document.getElementById('addVehicleBtn'),
+  exportRatesBtn: document.getElementById('exportRatesBtn'),
+  importRatesInput: document.getElementById('importRatesInput'),
+  resetRatesBtn: document.getElementById('resetRatesBtn'),
+  ruleInputs: document.querySelectorAll('[data-rule]'),
+  companyInputs: document.querySelectorAll('[data-company]'),
+
+  // Saved Quotes Tab
+  savedQuotesList: document.getElementById('savedQuotesList'),
+  clearQuotesBtn: document.getElementById('clearQuotesBtn'),
+
+  // Team & User Access Tab
+  inviteMemberForm: document.getElementById('inviteMemberForm'),
+  inviteNameInput: document.getElementById('inviteNameInput'),
+  inviteContactInput: document.getElementById('inviteContactInput'),
+  inviteRoleSelect: document.getElementById('inviteRoleSelect'),
+  latestInviteBox: document.getElementById('latestInviteBox'),
+  latestInviteName: document.getElementById('latestInviteName'),
+  latestInviteUrlInput: document.getElementById('latestInviteUrlInput'),
+  copyInviteLinkBtn: document.getElementById('copyInviteLinkBtn'),
+  copyInviteWaBtn: document.getElementById('copyInviteWaBtn'),
+  teamMembersTableBody: document.getElementById('teamMembersTableBody'),
+  inviteModal: document.getElementById('inviteModal'),
+  inviteModalRoleBadge: document.getElementById('inviteModalRoleBadge'),
+  inviteModalTitle: document.getElementById('inviteModalTitle'),
+  inviteModalDesc: document.getElementById('inviteModalDesc'),
+  acceptInviteBtn: document.getElementById('acceptInviteBtn'),
+  dismissInviteBtn: document.getElementById('dismissInviteBtn'),
+
+  // Print & Toast
+  printQuotationSheet: document.getElementById('printQuotationSheet'),
+  toast: document.getElementById('toast'),
+};
+
+let toastTimer = null;
+function showToast(msg) {
+  dom.toast.textContent = msg;
+  dom.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => dom.toast.classList.remove('show'), 2600);
+}
+
+async function copyTextSafe(text, msg) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  showToast(msg);
+}
+
+function switchTab(tabId) {
+  hidePlacesDropdown();
+  dom.tabButtons.forEach((btn) => {
+    const isActive = btn.dataset.tab === tabId;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', String(isActive));
+  });
+  dom.tabPanels.forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `tab-${tabId}`);
+  });
+  if (tabId === 'calculator' && routeMap) {
+    routeMap.invalidateSize();
+  }
+  if (tabId === 'pricelist') {
+    renderPriceListTab();
+  }
+}
+
+// ==================== DROP POINTS NORMALIZATION ====================
+function ensureDropPoints(state) {
+  if (!Array.isArray(state.dropPoints) || state.dropPoints.length === 0) {
+    const legacyStops = Array.isArray(state.stops) ? state.stops : [];
+    state.dropPoints = [
+      ...legacyStops.map((s, idx) => ({
+        id: s.id || `drop-legacy-${idx}`,
+        location: s.location || '',
+        coords: s.coords || null,
+        type: s.type || 'dropoff',
+        legKm: sanitizePositive(s.legKm),
+      })),
+      {
+        id: 'drop-final',
+        location: state.destination || '',
+        coords: state.destinationCoords || null,
+        type: 'dropoff',
+        legKm: sanitizePositive(state.destinationKm),
+      },
+    ];
+  }
+  return state.dropPoints;
+}
+
+function buildCalculatorInput(state = calcState) {
+  const drops = ensureDropPoints(state);
+  const last = drops[drops.length - 1];
+  return {
+    ...state,
+    stops: drops.slice(0, -1),
+    destination: last?.location || '',
+    destinationKm: sanitizePositive(last?.legKm),
+  };
+}
+
+function getActiveQuote(state = calcState) {
+  const normalized = buildCalculatorInput(state);
+  if (normalized.calcMode === 'container') {
+    return calculateContainerQuote(normalized, rateCard);
+  }
+  return calculateFreightQuote(normalized, rateCard);
+}
+
+// ==================== GOOGLE-MAPS-STYLE PLACE AUTOCOMPLETE ====================
+function positionPlacesDropdown(inputEl) {
+  if (!inputEl) return;
+  const rect = inputEl.getBoundingClientRect();
+  const width = Math.max(rect.width + 64, 300);
+  const maxRight = window.innerWidth - 12;
+  const left = Math.min(rect.left - 24, maxRight - width);
+  dom.placesDropdown.style.left = `${Math.max(12, left)}px`;
+  dom.placesDropdown.style.top = `${rect.bottom + 6}px`;
+  dom.placesDropdown.style.width = `${Math.min(width, 430)}px`;
+}
+
+function hidePlacesDropdown() {
+  dom.placesDropdown.classList.add('hidden');
+  activeAutocomplete.highlightedIdx = -1;
+}
+
+function renderPlacesDropdown(items, loadingMsg = '') {
+  activeAutocomplete.items = items;
+  activeAutocomplete.highlightedIdx = items.length > 0 ? 0 : -1;
+
+  if (items.length === 0 && !loadingMsg) {
+    hidePlacesDropdown();
+    return;
+  }
+
+  positionPlacesDropdown(activeAutocomplete.inputEl);
+
+  const rowsHtml = items
+    .map(
+      (item, idx) => `
+      <button
+        type="button"
+        class="place-option ${idx === 0 ? 'highlighted' : ''}"
+        role="option"
+        data-place-idx="${idx}"
+      >
+        <span class="place-pin-ic" aria-hidden="true">📍</span>
+        <span class="place-text">
+          <span class="place-primary">${escapeHtml(item.primary)}</span>
+          <span class="place-secondary">${escapeHtml(item.secondary)}</span>
+        </span>
+        <span class="place-tag">${item.source === 'hub' ? 'Hub' : 'Map'}</span>
+      </button>
+    `
+    )
+    .join('');
+
+  const statusHtml = loadingMsg
+    ? `<div class="places-status-row">${escapeHtml(loadingMsg)}</div>`
+    : '';
+
+  dom.placesDropdown.innerHTML = rowsHtml + statusHtml;
+  dom.placesDropdown.classList.remove('hidden');
+}
+
+function updateDropdownHighlight() {
+  const options = dom.placesDropdown.querySelectorAll('.place-option');
+  options.forEach((opt, idx) => {
+    opt.classList.toggle('highlighted', idx === activeAutocomplete.highlightedIdx);
+  });
+}
+
+function selectPlaceSuggestion(item) {
+  if (!item || !activeAutocomplete.role) return;
+  const coords = { lat: item.lat, lng: item.lng };
+
+  if (activeAutocomplete.role === 'pickup') {
+    calcState.pickup = item.label;
+    calcState.pickupCoords = coords;
+    dom.pickupInput.value = item.label;
+  } else if (
+    activeAutocomplete.role === 'drop' &&
+    calcState.dropPoints[activeAutocomplete.dropIndex]
+  ) {
+    calcState.dropPoints[activeAutocomplete.dropIndex].location = item.label;
+    calcState.dropPoints[activeAutocomplete.dropIndex].coords = coords;
+    if (activeAutocomplete.inputEl) {
+      activeAutocomplete.inputEl.value = item.label;
+    }
+  }
+
+  hidePlacesDropdown();
+  resolveRouteDistances({ allowOnline: true, updateTolls: true });
+}
+
+function openAutocompleteFor(inputEl, role, dropIndex = -1) {
+  activeAutocomplete.inputEl = inputEl;
+  activeAutocomplete.role = role;
+  activeAutocomplete.dropIndex = dropIndex;
+
+  const query = inputEl.value.trim();
+  const localSuggestions = getLocalPlaceSuggestions(query, 5);
+  renderPlacesDropdown(
+    localSuggestions,
+    query.length >= 2 ? 'Searching Malaysia addresses & landmarks…' : ''
+  );
+
+  clearTimeout(activeAutocomplete.debounceTimer);
+  if (activeAutocomplete.abortController) {
+    activeAutocomplete.abortController.abort();
+  }
+
+  if (query.length < 2) return;
+
+  activeAutocomplete.debounceTimer = setTimeout(async () => {
+    const controller = new AbortController();
+    activeAutocomplete.abortController = controller;
+    try {
+      const results = await searchMalaysiaPlaces(query, controller.signal);
+      if (activeAutocomplete.inputEl !== inputEl) return;
+      if (results.length > 0) {
+        renderPlacesDropdown(results);
+      } else {
+        renderPlacesDropdown([], 'No exact match found — press Enter or enter km manually.');
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (activeAutocomplete.inputEl === inputEl) {
+        renderPlacesDropdown(localSuggestions);
+      }
+    }
+  }, 240);
+}
+
+function handleAutocompleteKeydown(e) {
+  if (dom.placesDropdown.classList.contains('hidden')) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      resolveRouteDistances({ allowOnline: true, updateTolls: true });
+    }
+    return;
+  }
+
+  const count = activeAutocomplete.items.length;
+  if (e.key === 'ArrowDown' && count > 0) {
+    e.preventDefault();
+    activeAutocomplete.highlightedIdx = (activeAutocomplete.highlightedIdx + 1) % count;
+    updateDropdownHighlight();
+  } else if (e.key === 'ArrowUp' && count > 0) {
+    e.preventDefault();
+    activeAutocomplete.highlightedIdx =
+      (activeAutocomplete.highlightedIdx - 1 + count) % count;
+    updateDropdownHighlight();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const chosen = activeAutocomplete.items[activeAutocomplete.highlightedIdx];
+    if (chosen) {
+      selectPlaceSuggestion(chosen);
+    } else {
+      hidePlacesDropdown();
+      resolveRouteDistances({ allowOnline: true, updateTolls: true });
+    }
+  } else if (e.key === 'Escape') {
+    hidePlacesDropdown();
+  }
+}
+
+// ==================== MULTI-DROP DISTANCE & ROAD ROUTE RESOLUTION ====================
+function setDistanceStatus(mode, message) {
+  dom.distanceStatus.className = `distance-status ${mode}`;
+  dom.distanceStatusText.textContent = message;
+}
+
+function estimateTollFromKm(km, isEastMalaysia = false) {
+  if (isEastMalaysia || !Number.isFinite(km) || km < 25) return 0;
+  return Math.round((km * 0.22) / 2) * 2;
+}
+
+function syncDropPointKmInputs() {
+  const drops = ensureDropPoints(calcState);
+  drops.forEach((d, idx) => {
+    const kmEl = dom.dropPointsList.querySelector(
+      `input[data-drop-idx="${idx}"][data-drop-field="legKm"]`
+    );
+    if (kmEl && document.activeElement !== kmEl) {
+      kmEl.value = d.legKm;
+    }
+  });
+}
+
+async function resolveRouteDistances({ allowOnline = true, updateTolls = true } = {}) {
+  const token = ++distanceLookupToken;
+  const drops = ensureDropPoints(calcState);
+
+  let prevText = calcState.pickup;
+  let localResolvedAll = Boolean(
+    calcState.pickup.trim() && drops.every((d) => d.location.trim())
+  );
+  let localTolls = 0;
+  let localSeaCrossing = false;
+  let lastLocalNote = '';
+
+  const localLegs = drops.map((drop, idx) => {
+    const leg = { from: prevText, to: drop.location, idx };
+    prevText = drop.location;
+    return leg;
+  });
+
+  for (const leg of localLegs) {
+    const res = estimateLocalLegDistance(leg.from, leg.to);
+    if (res && res.source === 'sea-crossing') {
+      localSeaCrossing = true;
+      lastLocalNote = res.note;
+      localResolvedAll = false;
+      break;
+    }
+    if (res && Number.isFinite(res.km)) {
+      localTolls += res.toll || 0;
+      lastLocalNote = res.note;
+      drops[leg.idx].legKm = res.km;
+    } else {
+      localResolvedAll = false;
+    }
+  }
+
+  if (!calcState.pickupCoords) {
+    const m = matchLocalLocation(calcState.pickup);
+    if (m) calcState.pickupCoords = { lat: m.lat, lng: m.lng };
+  }
+  drops.forEach((d) => {
+    if (!d.coords) {
+      const m = matchLocalLocation(d.location);
+      if (m) d.coords = { lat: m.lat, lng: m.lng };
+    }
+  });
+
+  if (localSeaCrossing) {
+    lastRouteGeometry = null;
+    lastRealDurationMin = null;
+    setDistanceStatus('warn', lastLocalNote);
+    recalculateAndRender();
+    return;
+  }
+
+  if (localResolvedAll) {
+    syncDropPointKmInputs();
+    if (updateTolls) {
+      calcState.tolls = localTolls;
+      dom.tollsInput.value = localTolls;
+    }
+    const totalLocalKm = drops.reduce((s, d) => s + sanitizePositive(d.legKm), 0);
+    setDistanceStatus(
+      'auto',
+      drops.length === 1
+        ? `${lastLocalNote} (${totalLocalKm} km)`
+        : `Calculated all ${drops.length} drop legs (${totalLocalKm} km)`
+    );
+    recalculateAndRender();
+  }
+
+  if (!allowOnline || !calcState.pickup.trim() || drops.every((d) => !d.location.trim())) {
+    return;
+  }
+
+  try {
+    const [pCoord, ...dropCoords] = await Promise.all([
+      resolvePlaceCoords(calcState.pickup, calcState.pickupCoords),
+      ...drops.map((d) => resolvePlaceCoords(d.location, d.coords)),
+    ]);
+
+    if (token !== distanceLookupToken) return;
+
+    if (pCoord) calcState.pickupCoords = { lat: pCoord.lat, lng: pCoord.lng };
+    drops.forEach((d, idx) => {
+      if (dropCoords[idx]) {
+        d.coords = { lat: dropCoords[idx].lat, lng: dropCoords[idx].lng };
+      }
+    });
+
+    const allCoords = [calcState.pickupCoords, ...drops.map((d) => d.coords)];
+    if (allCoords.some((c) => !c || !Number.isFinite(c.lat))) {
+      if (!localResolvedAll) {
+        setDistanceStatus('manual', 'Pick a suggestion from the dropdown or enter km manually.');
+      }
+      recalculateAndRender();
+      return;
+    }
+
+    const roadRoute = await fetchRoadRoute(allCoords);
+    if (token !== distanceLookupToken) return;
+
+    if (roadRoute?.seaCrossing) {
+      lastRouteGeometry = null;
+      lastRealDurationMin = null;
+      setDistanceStatus(
+        'warn',
+        'Sea freight crossing between Peninsular Malaysia and Sabah/Sarawak — enter overland km manually.'
+      );
+      recalculateAndRender();
+      return;
+    }
+
+    if (roadRoute && roadRoute.legsKm.length === drops.length) {
+      drops.forEach((d, idx) => {
+        d.legKm = roadRoute.legsKm[idx];
+      });
+      syncDropPointKmInputs();
+
+      lastRouteGeometry = roadRoute.latLngs;
+      lastRealDurationMin = roadRoute.durationMin;
+
+      if (updateTolls) {
+        const isEast = allCoords[0].lng > 108;
+        const estToll = estimateTollFromKm(roadRoute.totalKm, isEast);
+        calcState.tolls = estToll;
+        dom.tollsInput.value = estToll;
+      }
+
+      setDistanceStatus(
+        'auto',
+        `Live road route (${drops.length} drop${drops.length > 1 ? 's' : ''}): ${roadRoute.totalKm} km · ${formatMinutes(roadRoute.durationMin)}`
+      );
+      recalculateAndRender();
+    }
+  } catch {
+    if (token !== distanceLookupToken) return;
+    lastRouteGeometry = null;
+    lastRealDurationMin = null;
+    if (!localResolvedAll) {
+      setDistanceStatus('manual', 'Offline mode — enter km manually or pick a Malaysian hub.');
+    }
+    recalculateAndRender();
+  }
+}
+
+// ==================== MAP PIN DRAG HANDLER ====================
+async function handleMapPinDrag({ role, index, lat, lng }) {
+  showToast('Updating pinned location & recalculating route…');
+  const coords = { lat, lng };
+  const resolvedName = await reverseGeocodeCoords(lat, lng);
+
+  if (role === 'pickup') {
+    calcState.pickup = resolvedName;
+    calcState.pickupCoords = coords;
+    dom.pickupInput.value = resolvedName;
+  } else if (role === 'drop' && calcState.dropPoints[index]) {
+    calcState.dropPoints[index].location = resolvedName;
+    calcState.dropPoints[index].coords = coords;
+    renderDropPoints();
+  }
+
+  resolveRouteDistances({ allowOnline: true, updateTolls: true });
+}
+
+function formatMinutes(totalMin) {
+  if (!Number.isFinite(totalMin) || totalMin <= 0) return '—';
+  const hrs = Math.floor(totalMin / 60);
+  const mins = Math.round(totalMin % 60);
+  return hrs > 0 ? `~${hrs}h ${mins}m` : `~${mins} min`;
+}
+
+function formatDriveDuration(km, tripType) {
+  if (Number.isFinite(lastRealDurationMin) && lastRealDurationMin > 0) {
+    const mult = tripType !== 'one-way' ? 2 : 1;
+    return formatMinutes(lastRealDurationMin * mult);
+  }
+  if (!km || km <= 0) return '—';
+  const avgSpeed = km < 40 ? 45 : 70;
+  return formatMinutes(Math.max(15, Math.round((km / avgSpeed) * 60)));
+}
+
+function updateInteractiveMap(quote) {
+  if (!routeMap) return;
+  const drops = ensureDropPoints(calcState);
+  const multi = drops.length > 1;
+
+  const waypoints = [
+    {
+      role: 'pickup',
+      index: 0,
+      tag: 'A',
+      label: calcState.pickup.trim() || 'Pick-up',
+      lat: calcState.pickupCoords?.lat,
+      lng: calcState.pickupCoords?.lng,
+      kmFromPrev: 0,
+    },
+    ...drops.map((d, idx) => ({
+      role: 'drop',
+      index: idx,
+      tag: multi ? String(idx + 1) : 'B',
+      label: d.location.trim() || `Drop ${idx + 1}`,
+      lat: d.coords?.lat,
+      lng: d.coords?.lng,
+      kmFromPrev: sanitizePositive(d.legKm),
+    })),
+  ];
+
+  routeMap.update({
+    waypoints,
+    routeLatLngs: lastRouteGeometry,
+    tripType: quote.tripType,
+  });
+
+  const driveTime = formatDriveDuration(quote.totalTripKm, quote.tripType);
+  dom.mapDriveBadge.textContent = `${quote.totalTripKm.toLocaleString()} km · ${driveTime}`;
+}
+
+// ==================== CALCULATOR RENDERERS ====================
+function renderPresets() {
+  dom.routePresetsList.innerHTML = ROUTE_PRESETS.map(
+    (p, idx) =>
+      `<button type="button" class="preset-chip" data-preset-index="${idx}">${escapeHtml(p.label)}</button>`
+  ).join('');
+}
+
+function renderDropPoints() {
+  const drops = ensureDropPoints(calcState);
+  const multi = drops.length > 1;
+
+  dom.dropPointsList.innerHTML = drops
+    .map((drop, idx) => {
+      const isLast = idx === drops.length - 1;
+      const pinHtml = multi
+        ? `<span class="drop-pin-num" aria-hidden="true">${idx + 1}</span>`
+        : `<span class="pin-dropoff" aria-hidden="true"></span>`;
+      const placeholder = multi
+        ? `Drop-off ${idx + 1} (search any address, mall, factory...)`
+        : 'Drop-off location (search any address, mall, factory, city...)';
+
+      return `
+        <div class="route-row ${isLast ? 'last' : ''}">
+          <div class="route-rail">
+            ${pinHtml}
+            ${!isLast ? '<span class="rail-line" aria-hidden="true"></span>' : ''}
+          </div>
+          <div class="route-input-wrap">
+            <input
+              type="text"
+              class="route-input"
+              data-drop-idx="${idx}"
+              data-drop-field="location"
+              value="${escapeHtml(drop.location)}"
+              placeholder="${escapeHtml(placeholder)}"
+              autocomplete="off"
+            />
+          </div>
+          <div class="stop-mini-controls">
+            <div class="inline-km-box" title="Leg distance (auto-calculated or manual)">
+              <input
+                type="number"
+                min="0"
+                step="1"
+                data-drop-idx="${idx}"
+                data-drop-field="legKm"
+                value="${drop.legKm}"
+                aria-label="Drop point ${idx + 1} leg distance km"
+              />
+              <span>km</span>
+            </div>
+            ${
+              multi
+                ? `
+              <button type="button" class="drop-move-btn" data-drop-move="${idx}" data-dir="-1" title="Move up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+              <button type="button" class="drop-move-btn" data-drop-move="${idx}" data-dir="1" title="Move down" ${isLast ? 'disabled' : ''}>↓</button>
+              <button type="button" class="stop-del-btn" data-drop-remove="${idx}" title="Remove drop point">✕</button>
+            `
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function getContainerSvg(id) {
+  const is40 = String(id || '').includes('40');
+  if (is40) {
+    return `<svg viewBox="0 0 72 36" fill="none" aria-hidden="true">
+      <rect x="4" y="6" width="64" height="24" rx="2.5" stroke="currentColor" stroke-width="2.2" fill="currentColor" fill-opacity="0.1"/>
+      <line x1="14" y1="6" x2="14" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+      <line x1="24" y1="6" x2="24" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+      <line x1="34" y1="6" x2="34" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+      <line x1="44" y1="6" x2="44" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+      <line x1="54" y1="6" x2="54" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+      <text x="36" y="21" text-anchor="middle" font-size="9" font-weight="800" fill="currentColor">40 FT</text>
+    </svg>`;
+  }
+  return `<svg viewBox="0 0 72 36" fill="none" aria-hidden="true">
+    <rect x="14" y="6" width="44" height="24" rx="2.5" stroke="currentColor" stroke-width="2.2" fill="currentColor" fill-opacity="0.1"/>
+    <line x1="24" y1="6" x2="24" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+    <line x1="36" y1="6" x2="36" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+    <line x1="48" y1="6" x2="48" y2="30" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.38"/>
+    <text x="36" y="21" text-anchor="middle" font-size="9" font-weight="800" fill="currentColor">20 FT</text>
+  </svg>`;
+}
+
+function renderContainers() {
+  const list = rateCard.containers || [];
+  if (!list.some((c) => c.id === calcState.containerId) && list.length > 0) {
+    calcState.containerId = list[0].id;
+  }
+
+  const cRules = rateCard.containerRules || {};
+  const minMos = Math.max(1, Math.floor(sanitizePositive(cRules.minRentalMonths ?? 6)));
+  if (calcState.rentalMonths < minMos) calcState.rentalMonths = minMos;
+
+  dom.minMonthsTag.textContent = `(Min ${minMos} mos)`;
+  dom.minMonthsHint.textContent = `Min ${minMos} months`;
+  dom.containerQtyVal.textContent = String(calcState.containerQty);
+  dom.rentalMonthsVal.textContent = `${calcState.rentalMonths} mo`;
+
+  const isRental = calcState.containerDealType === 'rental';
+  dom.rentalMonthsBox.classList.toggle('hidden', !isRental);
+  dom.rentalBillingRow.classList.toggle('hidden', !isRental);
+
+  const selectedContainer = list.find((c) => c.id === calcState.containerId) || list[0];
+  if (selectedContainer) {
+    dom.kvTransportBtn.textContent = `Klang Valley (${formatRM(selectedContainer.kvTransportFee ?? cRules.kvTransportFee ?? 5000)})`;
+  }
+
+  dom.containerGrid.innerHTML = list
+    .map((c) => {
+      const isActive = c.id === calcState.containerId;
+      const preview = calculateContainerQuote(
+        buildCalculatorInput({
+          ...calcState,
+          containerId: c.id,
+          customPriceEnabled: isActive ? calcState.customPriceEnabled : false,
+        }),
+        rateCard
+      );
+      const unitRateText = isRental
+        ? `Rent ${formatRM(c.rentalPrice)}${calcState.rentalBillingMode === 'per-term' ? `/${minMos}m` : '/mo'}`
+        : `Buy ${formatRM(c.purchasePrice)}`;
+      return `
+        <button
+          type="button"
+          class="lorry-card ${isActive ? 'active' : ''}"
+          data-container-id="${escapeHtml(c.id)}"
+          role="radio"
+          aria-checked="${isActive}"
+        >
+          <div class="lorry-card-top">
+            <div class="lorry-icon">${getContainerSvg(c.id)}</div>
+            <span class="lorry-live-price">${formatRM(preview.amounts.grandTotal)}</span>
+          </div>
+          <div class="lorry-name">${escapeHtml(c.name)}</div>
+          <div class="lorry-spec">${escapeHtml(c.dimensions || 'Standard ISO container')}</div>
+          <div class="lorry-rate-line">
+            <span>${escapeHtml(unitRateText)}</span>
+            <span>KV ${formatRM(c.kvTransportFee ?? 5000)}</span>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function renderVehicles() {
+  if (!rateCard.vehicles.some((v) => v.id === calcState.vehicleId)) {
+    calcState.vehicleId = rateCard.vehicles[0]?.id || '';
+  }
+
+  dom.vehicleGrid.innerHTML = rateCard.vehicles
+    .map((v) => {
+      const isActive = v.id === calcState.vehicleId;
+      const previewQuote = calculateFreightQuote(
+        buildCalculatorInput({
+          ...calcState,
+          vehicleId: v.id,
+          customPriceEnabled: isActive ? calcState.customPriceEnabled : false,
+        }),
+        rateCard
+      );
+      return `
+        <button
+          type="button"
+          class="lorry-card ${isActive ? 'active' : ''}"
+          data-vehicle-id="${escapeHtml(v.id)}"
+          role="radio"
+          aria-checked="${isActive}"
+        >
+          <div class="lorry-card-top">
+            <div class="lorry-icon">${getVehicleSvg(v.iconType)}</div>
+            <span class="lorry-live-price">${formatRM(previewQuote.amounts.grandTotal)}</span>
+          </div>
+          <div class="lorry-name">${escapeHtml(v.name)}</div>
+          <div class="lorry-spec">Max ${(v.maxWeightKg / 1000).toFixed(0)}T (${v.maxWeightKg.toLocaleString()} kg) · ${v.maxPallets} pallets</div>
+          <div class="lorry-rate-line">
+            <span>Base RM ${Number(v.baseRate).toFixed(0)}</span>
+            <span>RM ${Number(v.perKmRate).toFixed(2)}/km</span>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  syncQuickPerKmControl();
+}
+
+function syncQuickPerKmControl() {
+  const activeVehicle =
+    rateCard.vehicles.find((v) => v.id === calcState.vehicleId) || rateCard.vehicles[0];
+  if (!activeVehicle) return;
+  dom.quickRateVehicleLabel.textContent = activeVehicle.shortName || activeVehicle.name;
+  if (document.activeElement !== dom.quickPerKmInput) {
+    dom.quickPerKmInput.value = activeVehicle.perKmRate;
+  }
+}
+
+function renderDynamicRuleLabels() {
+  const r = rateCard.rules;
+  dom.brandCompanyName.textContent = rateCard.company.name || 'HaulRate';
+  dom.extraStopFeeHint.textContent = `+${formatRM(r.extraStopFee)} / extra drop`;
+  dom.expressTierMeta.textContent = `Express (+${r.expressSurchargePercent}%)`;
+  dom.urgentTierMeta.textContent = `Night Urgent (+${r.urgentNightSurchargePercent}%)`;
+  dom.fuelPctLabel.textContent = `${r.fuelSurchargePercent}%`;
+  dom.sstPctLabel.textContent = `${r.sstPercent}%`;
+  renderCalculatorServices();
+}
+
+function renderCalculatorServices() {
+  const services = Array.isArray(rateCard.services) ? rateCard.services : [];
+  if (services.length === 0) {
+    dom.dynamicServicesList.innerHTML = `<div class="empty-services-note">No add-on services configured. Add options in Rate Card settings.</div>`;
+    return;
+  }
+
+  dom.dynamicServicesList.innerHTML = services
+    .map((svc) => {
+      const desc = svc.description ? `${svc.description} · ` : '';
+      if (svc.chargeType === 'stepper') {
+        const qty = sanitizePositive(calcState.serviceValues?.[svc.id] ?? 0);
+        const unitLabel = svc.unit || 'unit';
+        const step = Number(svc.step) > 0 ? Number(svc.step) : 1;
+        const valText = unitLabel === 'hr' ? `${qty} hr` : String(qty);
+        return `
+          <div class="service-row ${svc.highlight ? 'highlight' : ''}">
+            <div class="service-info">
+              <span class="service-title">${escapeHtml(svc.name || 'Service')}</span>
+              <span class="service-sub">${escapeHtml(desc)}${formatRM(svc.rate)} / ${escapeHtml(unitLabel)}</span>
+            </div>
+            <div class="stepper-controls">
+              <button type="button" class="stepper-btn" data-svc-step="${escapeHtml(svc.id)}" data-delta="${-step}" aria-label="Decrease ${escapeHtml(svc.name)}">−</button>
+              <span class="stepper-val tabular">${escapeHtml(valText)}</span>
+              <button type="button" class="stepper-btn" data-svc-step="${escapeHtml(svc.id)}" data-delta="${step}" aria-label="Increase ${escapeHtml(svc.name)}">+</button>
+            </div>
+          </div>
+        `;
+      }
+
+      const checked = Boolean(calcState.serviceValues?.[svc.id]);
+      const rateBadge =
+        svc.chargeType === 'percent'
+          ? `+${Number(svc.rate)}%`
+          : `+${formatRM(svc.rate)}`;
+      return `
+        <label class="service-row clickable ${svc.highlight ? 'highlight' : ''}">
+          <div class="service-info">
+            <span class="service-title">${escapeHtml(svc.name || 'Service')}</span>
+            <span class="service-sub">${escapeHtml(desc)}${rateBadge}</span>
+          </div>
+          <div class="lala-switch">
+            <input type="checkbox" data-svc-toggle="${escapeHtml(svc.id)}" ${checked ? 'checked' : ''} />
+            <span class="slider"></span>
+          </div>
+        </label>
+      `;
+    })
+    .join('');
+}
+
+function renderCustomItemsEditor() {
+  const items = calcState.customItems || [];
+  if (items.length === 0) {
+    dom.customItemsEditor.innerHTML = '';
+    return;
+  }
+
+  dom.customItemsEditor.innerHTML = items
+    .map(
+      (item, idx) => `
+      <div class="custom-item-row">
+        <input
+          type="text"
+          data-custom-idx="${idx}"
+          data-custom-field="label"
+          value="${escapeHtml(item.label)}"
+          placeholder="e.g. Permit fee, Crane, Wrapping, Rebate..."
+        />
+        <div class="custom-amt-wrap" title="Use negative value like -50 for a rebate">
+          <span>RM</span>
+          <input
+            type="number"
+            step="1"
+            data-custom-idx="${idx}"
+            data-custom-field="amount"
+            value="${item.amount}"
+          />
+        </div>
+        <button type="button" class="stop-del-btn" data-custom-remove="${idx}" title="Remove custom item">✕</button>
+      </div>
+    `
+    )
+    .join('');
+}
+
+function recalculateAndRender() {
+  const isContainerMode = calcState.calcMode === 'container';
+
+  dom.lorryVehicleSection.classList.toggle('hidden', isContainerMode);
+  dom.containerProductSection.classList.toggle('hidden', !isContainerMode);
+  dom.lorrySpeedStrip.classList.toggle('hidden', isContainerMode);
+  dom.lorryCargoBlock.classList.toggle('hidden', isContainerMode);
+  dom.cargoSectionLabel.textContent = isContainerMode
+    ? 'TAX, DISCOUNT & CLIENT INFO'
+    : 'CARGO LOAD, TOLLS & CLIENT INFO';
+
+  const quote = getActiveQuote(calcState);
+  lastComputedQuote = quote;
+
+  if (isContainerMode) {
+    renderContainers();
+  } else {
+    renderVehicles();
+
+    dom.weightTonsHint.textContent = `${(quote.weightKg / 1000).toFixed(2)} tons`;
+    dom.palletCapHint.textContent = `of ${quote.vehicle.maxPallets} max`;
+
+    const wPct = quote.capacity.weightUtilPct;
+    const pPct = quote.capacity.palletUtilPct;
+    dom.weightMeterText.textContent = `${quote.weightKg.toLocaleString()} / ${quote.vehicle.maxWeightKg.toLocaleString()} kg (${wPct}%)`;
+    dom.weightMeterBar.style.width = `${Math.min(100, wPct)}%`;
+    dom.weightMeterBar.className = `meter-fill ${wPct > 100 ? 'danger' : wPct >= 85 ? 'warn' : ''}`;
+
+    dom.palletMeterText.textContent = `${quote.pallets} / ${quote.vehicle.maxPallets} pallets (${pPct}%)`;
+    dom.palletMeterBar.style.width = `${Math.min(100, pPct)}%`;
+    dom.palletMeterBar.className = `meter-fill ${pPct > 100 ? 'danger' : pPct >= 85 ? 'warn' : ''}`;
+
+    if (quote.capacity.isOverCapacity) {
+      const reasons = [];
+      if (quote.capacity.excessWeightKg > 0) {
+        reasons.push(`+${quote.capacity.excessWeightKg.toLocaleString()} kg over limit`);
+      }
+      if (quote.capacity.excessPallets > 0) {
+        reasons.push(`+${quote.capacity.excessPallets} pallet(s) over limit`);
+      }
+      dom.overloadMessage.textContent = `${quote.vehicle.name} is ${reasons.join(' & ')}.`;
+      dom.overloadAlert.classList.remove('hidden');
+
+      if (quote.capacity.recommendedVehicle && quote.capacity.recommendedVehicle.id !== quote.vehicle.id) {
+        dom.upgradeVehicleBtn.textContent = `Switch to ${quote.capacity.recommendedVehicle.shortName}`;
+        dom.upgradeVehicleBtn.dataset.upgradeId = quote.capacity.recommendedVehicle.id;
+        dom.upgradeVehicleBtn.classList.remove('hidden');
+      } else {
+        dom.upgradeVehicleBtn.classList.add('hidden');
+      }
+    } else {
+      dom.overloadAlert.classList.add('hidden');
+    }
+  }
+
+  renderCalculatorServices();
+
+  dom.grandTotalDisplay.textContent = formatRM(quote.amounts.grandTotal);
+  dom.grandTotalFooter.textContent = formatRM(quote.amounts.grandTotal);
+  dom.subtotalDisplay.textContent = formatRM(quote.amounts.subtotalAfterDiscount);
+
+  const drops = ensureDropPoints(calcState);
+  const extraDrops = Math.max(0, drops.length - 1);
+  dom.dropsCounterLabel.textContent =
+    extraDrops > 0
+      ? `${drops.length} drop points (+${extraDrops} extra) · ${quote.oneWayDistanceKm.toLocaleString()} km`
+      : `1 drop point · ${quote.oneWayDistanceKm.toLocaleString()} km`;
+
+  const pickupLabel = calcState.pickup.trim() || 'Pick-up';
+  const routeNames = [pickupLabel, ...drops.map((d, i) => d.location.trim() || `Drop ${i + 1}`)];
+  dom.quoteRoutePreview.textContent =
+    routeNames.length <= 3
+      ? routeNames.join(' → ')
+      : `${routeNames[0]} → ${routeNames[1]} → +${routeNames.length - 3} more → ${routeNames[routeNames.length - 1]}`;
+
+  if (isContainerMode) {
+    dom.footerMetaLine.textContent = `${quote.container.name} × ${quote.qty} · ${quote.dealType === 'purchase' ? 'Purchase' : `${quote.months} mos Rental`}`;
+    dom.quoteTripBadge.textContent =
+      quote.dealType === 'purchase' ? 'Container Purchase' : `Rental · ${quote.months} mos`;
+    dom.breakdownSubtitle.textContent = `${quote.container.name} × ${quote.qty} · ${quote.transportMode === 'self-collect' ? 'Self-Collect' : quote.transportMode === 'outstation' ? 'Outstation Delivery & Pickup' : 'Klang Valley Delivery & Pickup'}`;
+    dom.metricDistance.textContent = `${quote.totalTripKm.toLocaleString()} km`;
+    dom.metricPerKm.textContent = formatRM(quote.metrics.effectivePerUnit);
+    dom.metricPerPallet.textContent =
+      quote.dealType === 'rental' ? `${formatRM(quote.metrics.effectivePerMonth)}/mo` : 'One-time';
+  } else {
+    const manpowerQty = sanitizePositive(calcState.serviceValues?.manpower ?? 0);
+    const manpowerTag =
+      manpowerQty > 0
+        ? ` · ${manpowerQty} helper${manpowerQty > 1 ? 's' : ''}`
+        : '';
+    dom.footerMetaLine.textContent = `${quote.totalTripKm.toLocaleString()} km · ${quote.vehicle.name}${manpowerTag}`;
+
+    dom.quoteTripBadge.textContent =
+      quote.tripType === 'round-loaded'
+        ? 'Round-Trip · Backload'
+        : quote.tripType === 'round-empty'
+        ? 'Round-Trip · Empty'
+        : 'One-Way';
+
+    dom.breakdownSubtitle.textContent = `${quote.vehicle.name} · Base ${formatRM(quote.vehicle.baseRate)} + RM ${Number(quote.vehicle.perKmRate).toFixed(2)}/km`;
+
+    dom.metricDistance.textContent = `${quote.totalTripKm.toLocaleString()} km`;
+    dom.metricPerKm.textContent =
+      quote.totalTripKm > 0 ? `${formatRM(quote.metrics.effectivePerKm)}` : '—';
+    dom.metricPerPallet.textContent =
+      quote.pallets > 0 ? `${formatRM(quote.metrics.effectivePerPallet)}` : '—';
+  }
+
+  dom.quoteBreakdownList.innerHTML = quote.lineItems
+    .map((item) => {
+      const classes = ['breakdown-item'];
+      if (item.isDiscount) classes.push('is-discount');
+      if (item.isWarning) classes.push('is-warning');
+      const amtText =
+        item.amount < 0 ? `-${formatRM(Math.abs(item.amount))}` : formatRM(item.amount);
+      return `
+        <div class="${classes.join(' ')}">
+          <div class="breakdown-left">
+            <span class="breakdown-label">${escapeHtml(item.label)}</span>
+            <span class="breakdown-detail">${escapeHtml(item.detail)}</span>
+            ${item.badge ? `<span class="breakdown-badge">${escapeHtml(item.badge)}</span>` : ''}
+          </div>
+          <span class="breakdown-amount tabular">${amtText}</span>
+        </div>
+      `;
+    })
+    .join('');
+
+  if (calcState.includeSst && quote.amounts.sstAmount > 0) {
+    dom.sstRow.classList.remove('hidden');
+    dom.sstRowLabel.textContent = `SST (${quote.amounts.sstPercent}% on freight)`;
+    dom.sstDisplay.textContent = formatRM(quote.amounts.sstAmount);
+  } else {
+    dom.sstRow.classList.add('hidden');
+  }
+
+  if (quote.amounts.hasCustomOverride) {
+    dom.customOverrideRow.classList.remove('hidden');
+    const adj = quote.amounts.customAdjustment;
+    dom.customOverrideAdjDisplay.textContent = `${adj >= 0 ? '+' : '-'}${formatRM(Math.abs(adj))}`;
+    dom.grandTotalLabel.textContent = 'Custom Agreed Total (MYR)';
+  } else {
+    dom.customOverrideRow.classList.add('hidden');
+    dom.grandTotalLabel.textContent = 'Grand Total (MYR)';
+  }
+
+  dom.customPriceInputWrap.classList.toggle('active', Boolean(calcState.customPriceEnabled));
+  dom.customPriceOverrideInput.disabled = !calcState.customPriceEnabled;
+
+  updateInteractiveMap(quote);
+  renderPriceListTab();
+}
+
+// ==================== UNIFIED PRICE LIST TAB (LINKED TO WHOLE APP) ====================
+function buildPriceListWhatsAppText() {
+  const co = rateCard.company;
+  const cRules = rateCard.containerRules || {};
+  const minMos = cRules.minRentalMonths ?? 6;
+  const billingSuffix = cRules.rentalBillingMode === 'per-term' ? `/ ${minMos} mos` : '/ month';
+  const lines = [
+    `*${co.name || 'HaulRate'} — Official Price List (MYR)*`,
+    '',
+    `*Container Rental (Minimum ${minMos} months)*`,
+    ...(rateCard.containers || []).map(
+      (c) => `• ${c.name}: ${formatRM(c.rentalPrice)} ${billingSuffix}`
+    ),
+    `• Transport (Klang Valley — Delivery & Pickup): ${formatRM(rateCard.containers?.[0]?.kvTransportFee ?? cRules.kvTransportFee ?? 5000)}`,
+    `• Outstation Extra: ${formatRM(cRules.outstationPerKmRate ?? 8.5)}/km (beyond ${cRules.kvIncludedKm ?? 50} km)`,
+    '',
+    `*Container Purchase*`,
+    ...(rateCard.containers || []).map(
+      (c) => `• ${c.name}: ${formatRM(c.purchasePrice)}`
+    ),
+    '',
+    `*Lorry Delivery Rates (MYR / km)*`,
+    ...(rateCard.vehicles || []).map(
+      (v) => `• ${v.name}: Base ${formatRM(v.baseRate)} (incl. ${v.includedKm} km) + ${formatRM(v.perKmRate)}/km`
+    ),
+    '',
+    `*Manpower, Extra Drop & Add-Ons*`,
+    `• Extra Drop Point: ${formatRM(rateCard.rules.extraStopFee)} / drop`,
+    ...(rateCard.services || []).map((s) => {
+      const rate =
+        s.chargeType === 'percent'
+          ? `+${s.rate}%`
+          : s.chargeType === 'stepper'
+          ? `${formatRM(s.rate)} / ${s.unit || 'unit'}`
+          : formatRM(s.rate);
+      return `• ${s.name}: ${rate}`;
+    }),
+  ];
+  if (co.phone) {
+    lines.push('', `Contact / WhatsApp: ${co.phone}`);
+  }
+  return lines.join('\n');
+}
+
+function renderPriceListTab() {
+  const co = rateCard.company;
+  const cRules = rateCard.containerRules || {};
+  const minMos = cRules.minRentalMonths ?? 6;
+  const billingTag = cRules.rentalBillingMode === 'per-term' ? `per ${minMos}-mo term` : 'per month';
+  const containers = rateCard.containers || [];
+  const vehicles = rateCard.vehicles || [];
+  const services = rateCard.services || [];
+
+  dom.priceListCompanyTitle.textContent = `${co.name || 'HaulRate'} — Product & Transport Price List`;
+
+  dom.priceListContent.innerHTML = `
+    <div class="pricelist-grid-2">
+      <!-- Container Rental -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Container Rental</h2>
+            <p class="card-desc">Minimum ${minMos} months · Delivery &amp; Pickup available across Malaysia</p>
+          </div>
+        </div>
+        <table class="pl-table">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Price (MYR)</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${containers
+              .map(
+                (c) => `
+              <tr>
+                <td>
+                  <strong>${escapeHtml(c.name)}</strong>
+                  <span class="pl-sub">${escapeHtml(c.dimensions || '')}</span>
+                </td>
+                <td class="pl-price">
+                  ${formatRM(c.rentalPrice)}
+                  <span class="pl-sub">${escapeHtml(billingTag)} · min ${minMos} mos</span>
+                </td>
+                <td style="text-align:right;">
+                  <button type="button" class="pl-quote-btn" data-quick-quote="container-rental" data-item-id="${escapeHtml(c.id)}">Quote →</button>
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
+            <tr class="pl-highlight-row">
+              <td>
+                <strong>Transport (Klang Valley)</strong>
+                <span class="pl-sub">Delivery and Pickup · Outstation +${formatRM(cRules.outstationPerKmRate ?? 8.5)}/km beyond ${cRules.kvIncludedKm ?? 50} km</span>
+              </td>
+              <td class="pl-price">${formatRM(containers[0]?.kvTransportFee ?? cRules.kvTransportFee ?? 5000)}</td>
+              <td></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Container Purchase -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Container Purchase</h2>
+            <p class="card-desc">Outright purchase prices · Klang Valley or Outstation delivery</p>
+          </div>
+        </div>
+        <table class="pl-table">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Purchase Price (MYR)</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${containers
+              .map(
+                (c) => `
+              <tr>
+                <td>
+                  <strong>${escapeHtml(c.name)}</strong>
+                  <span class="pl-sub">${escapeHtml(c.dimensions || '')}</span>
+                </td>
+                <td class="pl-price">${formatRM(c.purchasePrice)}</td>
+                <td style="text-align:right;">
+                  <button type="button" class="pl-quote-btn" data-quick-quote="container-purchase" data-item-id="${escapeHtml(c.id)}">Quote →</button>
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
+            <tr class="pl-highlight-row">
+              <td>
+                <strong>Delivery &amp; Placement (Klang Valley)</strong>
+                <span class="pl-sub">Self-collect option also available (RM 0)</span>
+              </td>
+              <td class="pl-price">${formatRM(containers[0]?.kvTransportFee ?? cRules.kvTransportFee ?? 5000)}</td>
+              <td></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Lorry Delivery Rates -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Lorry Delivery Rates (Distance-Based)</h2>
+          <p class="card-desc">Base fare includes free distance allowance; extra km billed per km.</p>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table class="pl-table">
+          <thead>
+            <tr>
+              <th>Lorry Size</th>
+              <th>Capacity</th>
+              <th>Base Fare</th>
+              <th>Price / km</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${vehicles
+              .map(
+                (v) => `
+              <tr>
+                <td>
+                  <strong>${escapeHtml(v.name)}</strong>
+                  <span class="pl-sub">${escapeHtml(v.subtitle || '')}</span>
+                </td>
+                <td>${(v.maxWeightKg / 1000).toFixed(0)}T (${v.maxWeightKg.toLocaleString()} kg) · ${v.maxPallets} pallets</td>
+                <td class="pl-price">
+                  ${formatRM(v.baseRate)}
+                  <span class="pl-sub">Includes first ${v.includedKm} km</span>
+                </td>
+                <td class="pl-price">${formatRM(v.perKmRate)} / km</td>
+                <td style="text-align:right;">
+                  <button type="button" class="pl-quote-btn" data-quick-quote="lorry" data-item-id="${escapeHtml(v.id)}">Quote →</button>
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Manpower, Extra Drops & Add-On Services -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Manpower, Multi-Drop &amp; Additional Services</h2>
+          <p class="card-desc">Live add-on pricing linked with the Calculator and Rate Card.</p>
+        </div>
+      </div>
+      <div class="pl-addons-grid">
+        <div class="pl-addon-card">
+          <div>
+            <strong>Extra Drop Point</strong>
+            <small>Multi-drop delivery (Grab-style)</small>
+          </div>
+          <span class="pl-price">${formatRM(rateCard.rules.extraStopFee)}/drop</span>
+        </div>
+        ${services
+          .map((s) => {
+            const tag =
+              s.chargeType === 'percent'
+                ? `+${s.rate}%`
+                : s.chargeType === 'stepper'
+                ? `${formatRM(s.rate)}/${s.unit || 'unit'}`
+                : formatRM(s.rate);
+            return `
+              <div class="pl-addon-card">
+                <div>
+                  <strong>${escapeHtml(s.name)}</strong>
+                  <small>${escapeHtml(s.description || '')}</small>
+                </div>
+                <span class="pl-price">${escapeHtml(tag)}</span>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+// ==================== RATE CARD TAB RENDERERS ====================
+function renderRateCardTab() {
+  dom.rateCardVehiclesBody.innerHTML = rateCard.vehicles
+    .map(
+      (v, idx) => `
+      <tr>
+        <td><input type="text" data-v-idx="${idx}" data-v-field="name" value="${escapeHtml(v.name)}" aria-label="Lorry size name" /></td>
+        <td><input type="number" min="0" step="10" data-v-idx="${idx}" data-v-field="baseRate" value="${v.baseRate}" aria-label="Base fare RM" /></td>
+        <td><input type="number" min="0" step="1" data-v-idx="${idx}" data-v-field="includedKm" value="${v.includedKm}" aria-label="Included free km" /></td>
+        <td><input type="number" class="highlight-rate" min="0" step="0.1" data-v-idx="${idx}" data-v-field="perKmRate" value="${v.perKmRate}" aria-label="Price per km RM" /></td>
+        <td><input type="number" min="100" step="100" data-v-idx="${idx}" data-v-field="maxWeightKg" value="${v.maxWeightKg}" aria-label="Max weight kg" /></td>
+        <td><input type="number" min="1" step="1" data-v-idx="${idx}" data-v-field="maxPallets" value="${v.maxPallets}" aria-label="Max pallets" /></td>
+        <td><input type="number" min="0" step="1" data-v-idx="${idx}" data-v-field="overweightPer100Kg" value="${v.overweightPer100Kg}" aria-label="Overweight fee" /></td>
+        <td><input type="number" min="0" step="5" data-v-idx="${idx}" data-v-field="extraPalletFee" value="${v.extraPalletFee}" aria-label="Extra pallet fee" /></td>
+        <td><button type="button" class="icon-btn danger" data-v-delete="${idx}" title="Delete lorry size" ${rateCard.vehicles.length <= 1 ? 'disabled' : ''}>✕</button></td>
+      </tr>
+    `
+    )
+    .join('');
+
+  dom.ruleInputs.forEach((input) => {
+    input.value = rateCard.rules[input.dataset.rule] ?? 0;
+  });
+
+  dom.companyInputs.forEach((input) => {
+    input.value = rateCard.company[input.dataset.company] ?? '';
+  });
+
+  renderRateCardContainers();
+  renderRateCardServices();
+}
+
+function renderRateCardContainers() {
+  const containers = Array.isArray(rateCard.containers) ? rateCard.containers : [];
+  dom.rateCardContainersBody.innerHTML = containers
+    .map(
+      (c, idx) => `
+      <tr>
+        <td><input type="text" data-c-idx="${idx}" data-c-field="name" value="${escapeHtml(c.name)}" aria-label="Container name" /></td>
+        <td><input type="text" data-c-idx="${idx}" data-c-field="dimensions" value="${escapeHtml(c.dimensions || '')}" aria-label="Container dimensions" /></td>
+        <td><input type="number" class="highlight-rate" min="0" step="50" data-c-idx="${idx}" data-c-field="rentalPrice" value="${c.rentalPrice}" aria-label="Rental price RM" /></td>
+        <td><input type="number" min="0" step="500" data-c-idx="${idx}" data-c-field="purchasePrice" value="${c.purchasePrice}" aria-label="Purchase price RM" /></td>
+        <td><input type="number" min="0" step="100" data-c-idx="${idx}" data-c-field="kvTransportFee" value="${c.kvTransportFee ?? 5000}" aria-label="Klang Valley transport RM" /></td>
+        <td><button type="button" class="icon-btn danger" data-c-delete="${idx}" title="Remove container" ${containers.length <= 1 ? 'disabled' : ''}>✕</button></td>
+      </tr>
+    `
+    )
+    .join('');
+
+  const cRules = rateCard.containerRules || {};
+  dom.containerRuleInputs.forEach((input) => {
+    input.value = cRules[input.dataset.crule] ?? '';
+  });
+}
+
+function renderRateCardServices() {
+  const services = Array.isArray(rateCard.services) ? rateCard.services : [];
+
+  if (services.length === 0) {
+    dom.rateCardServicesBody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align:center;color:var(--ink-muted);padding:18px;">
+          No add-on options yet — click a suggested option above or "+ Add Custom Option".
+        </td>
+      </tr>
+    `;
+  } else {
+    dom.rateCardServicesBody.innerHTML = services
+      .map(
+        (svc, idx) => `
+        <tr>
+          <td><input type="text" data-s-idx="${idx}" data-s-field="name" value="${escapeHtml(svc.name)}" placeholder="Service name" aria-label="Service name" /></td>
+          <td><input type="text" data-s-idx="${idx}" data-s-field="description" value="${escapeHtml(svc.description || '')}" placeholder="Short note" aria-label="Service description" /></td>
+          <td>
+            <select data-s-idx="${idx}" data-s-field="chargeType" aria-label="Pricing mode">
+              <option value="flat" ${svc.chargeType === 'flat' ? 'selected' : ''}>Flat RM (Toggle)</option>
+              <option value="stepper" ${svc.chargeType === 'stepper' ? 'selected' : ''}>Per Qty / Unit (Stepper)</option>
+              <option value="percent" ${svc.chargeType === 'percent' ? 'selected' : ''}>% of Transport (Toggle)</option>
+            </select>
+          </td>
+          <td><input type="number" class="highlight-rate" min="0" step="${svc.chargeType === 'percent' ? '1' : '5'}" data-s-idx="${idx}" data-s-field="rate" value="${svc.rate}" aria-label="Service rate" /></td>
+          <td>
+            <input
+              type="text"
+              data-s-idx="${idx}"
+              data-s-field="unit"
+              value="${escapeHtml(svc.unit || '')}"
+              placeholder="${svc.chargeType === 'stepper' ? 'e.g. helper, hr, floor' : '—'}"
+              ${svc.chargeType !== 'stepper' ? 'disabled' : ''}
+              aria-label="Unit label"
+            />
+          </td>
+          <td><button type="button" class="icon-btn danger" data-s-delete="${idx}" title="Remove this option">✕</button></td>
+        </tr>
+      `
+      )
+      .join('');
+  }
+
+  const activeIds = new Set(services.map((s) => s.id));
+  const activeNames = new Set(services.map((s) => (s.name || '').trim().toLowerCase()));
+  const pool = [...DEFAULT_SERVICES, ...SUGGESTED_SERVICES];
+  const available = pool.filter(
+    (item) =>
+      !activeIds.has(item.id) &&
+      !activeNames.has((item.name || '').trim().toLowerCase())
+  );
+
+  if (available.length === 0) {
+    dom.suggestedServicesList.innerHTML = `<span style="font-size:0.76rem;color:var(--ink-muted);">All suggested options are already in your list — use "+ Add Custom Option" to create more.</span>`;
+  } else {
+    dom.suggestedServicesList.innerHTML = available
+      .map((item) => {
+        const tag =
+          item.chargeType === 'percent'
+            ? `+${item.rate}%`
+            : item.chargeType === 'stepper'
+            ? `RM ${item.rate}/${item.unit}`
+            : `RM ${item.rate}`;
+        return `
+          <button type="button" class="suggested-chip" data-add-suggested="${escapeHtml(item.id)}">
+            <span>+ ${escapeHtml(item.name)}</span>
+            <small>${escapeHtml(tag)}</small>
+          </button>
+        `;
+      })
+      .join('');
+  }
+}
+
+// ==================== TEAM & ACCESS RENDERING ====================
+function applyUserPermissionsUI() {
+  const user = getCurrentUser(accessState);
+  const perms = getUserPermissions(user);
+  const roleDef = ROLES[user.role] || ROLES.viewer;
+
+  dom.activeUserName.textContent = user.name;
+  dom.activeUserRole.textContent = roleDef.label;
+  dom.activeUserAvatar.textContent = (user.name || 'U').trim().charAt(0).toUpperCase();
+
+  dom.returnOwnerBtn.classList.toggle('hidden', user.role === 'owner');
+  dom.ratesTabBtn.classList.toggle('hidden', !perms.canEditRates);
+  dom.quotesTabBtn.classList.toggle('hidden', !perms.canSaveQuotes);
+  dom.accessTabBtn.classList.toggle('hidden', !perms.canManageTeam);
+
+  dom.quickPerKmInput.disabled = !perms.canEditRates;
+  dom.openRateCardLink.classList.toggle('hidden', !perms.canEditRates);
+  dom.editContainersLink.classList.toggle('hidden', !perms.canEditRates);
+  dom.editServicesLink.classList.toggle('hidden', !perms.canEditRates);
+  dom.priceListEditRatesBtn.classList.toggle('hidden', !perms.canEditRates);
+  dom.customPriceBox.classList.toggle('hidden', !perms.canCustomPrice);
+  dom.saveQuoteBtn.classList.toggle('hidden', !perms.canSaveQuotes);
+
+  const activePanel = document.querySelector('.tab-panel.active');
+  if (
+    (activePanel?.id === 'tab-rates' && !perms.canEditRates) ||
+    (activePanel?.id === 'tab-quotes' && !perms.canSaveQuotes) ||
+    (activePanel?.id === 'tab-access' && !perms.canManageTeam)
+  ) {
+    switchTab('calculator');
+  }
+}
+
+function renderTeamAccessTab() {
+  dom.teamMembersCount.textContent = String(accessState.members.length);
+  const currentUser = getCurrentUser(accessState);
+
+  dom.teamMembersTableBody.innerHTML = accessState.members
+    .map((m) => {
+      const isCurrent = m.id === currentUser.id;
+      const isPrimaryOwner = m.id === 'usr-owner-1';
+      const statusClass =
+        m.status === 'active'
+          ? 'status-active'
+          : m.status === 'suspended'
+          ? 'status-suspended'
+          : 'status-invited';
+      const statusLabel =
+        m.status === 'active'
+          ? 'Active'
+          : m.status === 'suspended'
+          ? 'Suspended'
+          : 'Pending Invite';
+
+      return `
+        <tr>
+          <td>
+            <div class="access-member-cell">
+              <strong>${escapeHtml(m.name)} ${isCurrent ? '<span class="role-badge role-owner" style="margin-left:4px;">You</span>' : ''}</strong>
+              <small>${escapeHtml(m.contact)}</small>
+            </div>
+          </td>
+          <td>
+            <select data-member-role="${escapeHtml(m.id)}" ${isPrimaryOwner ? 'disabled' : ''}>
+              <option value="owner" ${m.role === 'owner' ? 'selected' : ''}>Owner / Admin</option>
+              <option value="dispatcher" ${m.role === 'dispatcher' ? 'selected' : ''}>Dispatcher / Sales</option>
+              <option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>Customer / Viewer</option>
+            </select>
+          </td>
+          <td><span class="status-pill ${statusClass}">${statusLabel}</span></td>
+          <td><span class="invite-code-tag">${escapeHtml(m.inviteCode || '—')}</span></td>
+          <td>
+            <div class="access-actions-cell">
+              ${!isPrimaryOwner ? `<button type="button" class="btn-ghost-sm" data-member-copy-link="${escapeHtml(m.id)}">Copy Invite</button>` : ''}
+              ${!isCurrent ? `<button type="button" class="btn-ghost-sm" data-member-preview="${escapeHtml(m.id)}">Preview As</button>` : ''}
+              ${!isPrimaryOwner ? `<button type="button" class="btn-ghost-sm" data-member-toggle="${escapeHtml(m.id)}">${m.status === 'suspended' ? 'Activate' : 'Suspend'}</button>` : ''}
+              ${!isPrimaryOwner ? `<button type="button" class="btn-danger-ghost" data-member-remove="${escapeHtml(m.id)}">Remove</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  applyUserPermissionsUI();
+}
+
+function checkIncomingInviteHash() {
+  const invite = parseInviteFromHash();
+  if (!invite) return;
+  pendingIncomingInvite = invite;
+  const roleDef = ROLES[invite.role] || ROLES.viewer;
+  dom.inviteModalRoleBadge.className = `role-badge ${roleDef.badgeClass}`;
+  dom.inviteModalRoleBadge.textContent = roleDef.label;
+  dom.inviteModalTitle.textContent = `Welcome, ${invite.name}!`;
+  dom.inviteModalDesc.textContent = `You have been invited to ${invite.company || rateCard.company.name} with ${roleDef.label} access (${roleDef.description})`;
+  dom.inviteModal.classList.remove('hidden');
+}
+
+// ==================== SAVED QUOTES TAB ====================
+function renderSavedQuotes() {
+  dom.savedQuotesCount.textContent = String(savedQuotes.length);
+
+  if (savedQuotes.length === 0) {
+    dom.savedQuotesList.innerHTML = `
+      <div class="empty-state">
+        <strong>No saved quotes yet.</strong>
+        <p>Enter a route, choose a lorry or container, and click <em>Save Quote</em>.</p>
+      </div>
+    `;
+    return;
+  }
+
+  dom.savedQuotesList.innerHTML = savedQuotes
+    .map((q) => {
+      const dateStr = new Date(q.createdAt).toLocaleString('en-MY', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      });
+      const qDrops = ensureDropPoints(q.input);
+      const firstDrop = qDrops[0]?.location || 'Drop-off';
+      const lastDrop = qDrops[qDrops.length - 1]?.location || 'Drop-off';
+      const routeText =
+        qDrops.length > 1
+          ? `${q.input.pickup || 'Pick-up'} → ${firstDrop} → … → ${lastDrop}`
+          : `${q.input.pickup || 'Pick-up'} → ${lastDrop}`;
+      const stopSummary = qDrops.length > 1 ? ` · ${qDrops.length} drop points` : '';
+      const manpowerCount = sanitizePositive(
+        q.input.serviceValues?.manpower ?? q.input.loadersCount ?? 0
+      );
+      const manpowerSummary = manpowerCount > 0 ? ` · ${manpowerCount} helper(s)` : '';
+      const clientStr = q.input.customerName ? ` · ${q.input.customerName}` : '';
+      return `
+        <div class="saved-quote-item">
+          <div class="saved-quote-meta">
+            <div class="saved-quote-top">
+              <span class="quote-ref-badge">${escapeHtml(q.quoteNumber)}</span>
+              <span class="saved-quote-route">${escapeHtml(routeText)}</span>
+            </div>
+            <div class="saved-quote-details">
+              ${escapeHtml(q.vehicleName)} · ${q.totalTripKm} km${stopSummary}${manpowerSummary}${escapeHtml(clientStr)} · ${escapeHtml(dateStr)}
+            </div>
+          </div>
+          <div class="saved-quote-right">
+            <span class="saved-quote-price tabular">${formatRM(q.grandTotal)}</span>
+            <div class="saved-quote-btns">
+              <button type="button" class="btn-ghost-sm" data-quote-load="${escapeHtml(q.id)}">Load</button>
+              <button type="button" class="btn-ghost-sm" data-quote-copy="${escapeHtml(q.id)}">WhatsApp</button>
+              <button type="button" class="btn-danger-ghost" data-quote-delete="${escapeHtml(q.id)}">Delete</button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+// ==================== PRINT SHEET (QUOTATION OR PRICE LIST) ====================
+function renderPrintSheet(quoteNumber = '') {
+  const quote = lastComputedQuote || getActiveQuote(calcState);
+  const co = rateCard.company;
+  const ref = quoteNumber || `${co.quotePrefix || 'HRQ'}-${new Date().getFullYear()}-EST`;
+  const drops = ensureDropPoints(calcState);
+  const dropsHtml = drops
+    .map(
+      (d, i) =>
+        `<div>Drop Point ${i + 1}: <strong>${escapeHtml(d.location || `Drop ${i + 1}`)}</strong> (${sanitizePositive(d.legKm)} km)</div>`
+    )
+    .join('');
+
+  dom.printQuotationSheet.innerHTML = `
+    <div class="print-sheet">
+      <div class="print-head">
+        <div>
+          <h1 style="margin:0;font-size:22px;color:#f16622;">${escapeHtml(co.name)}</h1>
+          <div>SSM Reg: ${escapeHtml(co.regNo)}</div>
+          <div>Tel / WhatsApp: ${escapeHtml(co.phone)} · ${escapeHtml(co.email)}</div>
+        </div>
+        <div style="text-align:right;">
+          <h2 style="margin:0;color:#18181b;">${quote.mode === 'container' ? 'CONTAINER QUOTATION' : 'LORRY TRANSPORT QUOTATION'}</h2>
+          <div>Ref: <strong>${escapeHtml(ref)}</strong></div>
+          <div>Date: ${new Date().toLocaleDateString('en-MY', { dateStyle: 'long' })}</div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px;">
+        <div>
+          <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:#71717a;">Route (${drops.length} Drop Point${drops.length > 1 ? 's' : ''})</h3>
+          <div>Pick-up: <strong>${escapeHtml(calcState.pickup || 'Pick-up')}</strong></div>
+          ${dropsHtml}
+          <div>Total Distance: <strong>${quote.totalTripKm} km</strong> (${escapeHtml(dom.quoteTripBadge.textContent)})</div>
+        </div>
+        <div>
+          <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:#71717a;">Order Details</h3>
+          ${calcState.customerName ? `<div>Client: <strong>${escapeHtml(calcState.customerName)}</strong></div>` : ''}
+          <div>Item: <strong>${escapeHtml(quote.vehicle.name)}</strong></div>
+          ${
+            quote.mode === 'container'
+              ? `<div>Quantity: <strong>${quote.qty} unit(s)</strong></div>`
+              : `<div>Cargo: <strong>${quote.weightKg.toLocaleString()} kg · ${quote.pallets} pallet(s)</strong></div>`
+          }
+        </div>
+      </div>
+
+      <table class="print-table">
+        <thead>
+          <tr><th>Item</th><th>Details</th><th>Amount (MYR)</th></tr>
+        </thead>
+        <tbody>
+          ${quote.lineItems
+            .map(
+              (item) => `
+            <tr>
+              <td><strong>${escapeHtml(item.label)}</strong></td>
+              <td>${escapeHtml(item.detail)}</td>
+              <td>${item.amount < 0 ? '-' : ''}${formatRM(Math.abs(item.amount))}</td>
+            </tr>
+          `
+            )
+            .join('')}
+          <tr><td colspan="2"><strong>Subtotal</strong></td><td><strong>${formatRM(quote.amounts.subtotalAfterDiscount)}</strong></td></tr>
+          ${
+            calcState.includeSst && quote.amounts.sstAmount > 0
+              ? `<tr><td colspan="2">Service Tax / SST (${quote.amounts.sstPercent}%)</td><td>${formatRM(quote.amounts.sstAmount)}</td></tr>`
+              : ''
+          }
+          <tr class="print-grand"><td colspan="2">GRAND TOTAL (MYR)</td><td>${formatRM(quote.amounts.grandTotal)}</td></tr>
+        </tbody>
+      </table>
+      ${calcState.notes ? `<p style="margin-top:14px;"><strong>Notes:</strong> ${escapeHtml(calcState.notes)}</p>` : ''}
+    </div>
+  `;
+}
+
+function renderPrintPriceListSheet() {
+  const co = rateCard.company;
+  const cRules = rateCard.containerRules || {};
+  const minMos = cRules.minRentalMonths ?? 6;
+  const containers = rateCard.containers || [];
+  const vehicles = rateCard.vehicles || [];
+  const services = rateCard.services || [];
+
+  dom.printQuotationSheet.innerHTML = `
+    <div class="print-sheet">
+      <div class="print-head">
+        <div>
+          <h1 style="margin:0;font-size:22px;color:#f16622;">${escapeHtml(co.name)}</h1>
+          <div>Tel / WhatsApp: ${escapeHtml(co.phone)} · ${escapeHtml(co.email)}</div>
+        </div>
+        <div style="text-align:right;">
+          <h2 style="margin:0;color:#18181b;">OFFICIAL PRICE LIST (MYR)</h2>
+          <div>Effective: ${new Date().toLocaleDateString('en-MY', { dateStyle: 'long' })}</div>
+        </div>
+      </div>
+
+      <h3 style="margin:14px 0 6px;">Container Rental (Minimum ${minMos} Months) &amp; Purchase</h3>
+      <table class="print-table">
+        <thead><tr><th>Item</th><th>Rental (Min ${minMos} mos)</th><th>Purchase</th><th>Klang Valley Delivery &amp; Pickup</th></tr></thead>
+        <tbody>
+          ${containers
+            .map(
+              (c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td>${formatRM(c.rentalPrice)}</td><td>${formatRM(c.purchasePrice)}</td><td>${formatRM(c.kvTransportFee ?? 5000)}</td></tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+
+      <h3 style="margin:18px 0 6px;">Lorry Delivery Rates</h3>
+      <table class="print-table">
+        <thead><tr><th>Lorry Size</th><th>Capacity</th><th>Base Fare</th><th>Price / km</th></tr></thead>
+        <tbody>
+          ${vehicles
+            .map(
+              (v) => `<tr><td><strong>${escapeHtml(v.name)}</strong></td><td>${v.maxWeightKg.toLocaleString()} kg / ${v.maxPallets} pallets</td><td>${formatRM(v.baseRate)} (incl. ${v.includedKm} km)</td><td>${formatRM(v.perKmRate)}/km</td></tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+
+      <h3 style="margin:18px 0 6px;">Manpower, Multi-Drop &amp; Additional Services</h3>
+      <table class="print-table">
+        <thead><tr><th>Service</th><th>Description</th><th>Rate</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Extra Drop Point</strong></td><td>Additional drop-off location</td><td>${formatRM(rateCard.rules.extraStopFee)} / drop</td></tr>
+          ${services
+            .map((s) => {
+              const rateStr =
+                s.chargeType === 'percent'
+                  ? `+${s.rate}%`
+                  : s.chargeType === 'stepper'
+                  ? `${formatRM(s.rate)} / ${s.unit || 'unit'}`
+                  : formatRM(s.rate);
+              return `<tr><td><strong>${escapeHtml(s.name)}</strong></td><td>${escapeHtml(s.description || '')}</td><td>${escapeHtml(rateStr)}</td></tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+// ==================== SYNC FORM CONTROLS ====================
+function syncCalcInputsFromState() {
+  dom.modeBtns.forEach((btn) => {
+    const isAct = btn.dataset.calcMode === calcState.calcMode;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', String(isAct));
+  });
+  dom.dealTypeBtns.forEach((btn) =>
+    btn.classList.toggle('active', btn.dataset.dealType === calcState.containerDealType)
+  );
+  dom.billingModeBtns.forEach((btn) =>
+    btn.classList.toggle('active', btn.dataset.billingMode === calcState.rentalBillingMode)
+  );
+  dom.containerTransportBtns.forEach((btn) =>
+    btn.classList.toggle('active', btn.dataset.cTransport === calcState.containerTransportMode)
+  );
+
+  dom.pickupInput.value = calcState.pickup;
+  dom.tripTypeBtns.forEach((btn) =>
+    btn.classList.toggle('active', btn.dataset.tripType === calcState.tripType)
+  );
+  dom.tierBtns.forEach((btn) =>
+    btn.classList.toggle('active', btn.dataset.tier === calcState.serviceTier)
+  );
+
+  dom.weightKgInput.value = calcState.weightKg;
+  dom.palletsInput.value = calcState.pallets;
+  dom.tollsInput.value = calcState.tolls;
+  dom.fuelSurchargeCheck.checked = calcState.includeFuelSurcharge;
+  dom.sstCheck.checked = calcState.includeSst;
+  dom.discountValueInput.value = calcState.discountValue;
+  dom.discountTypeSelect.value = calcState.discountType;
+  dom.customPriceToggle.checked = Boolean(calcState.customPriceEnabled);
+  dom.customPriceOverrideInput.value = calcState.customPriceOverride ?? '';
+  dom.customerNameInput.value = calcState.customerName;
+  dom.notesInput.value = calcState.notes;
+
+  renderDropPoints();
+  renderCustomItemsEditor();
+  renderDynamicRuleLabels();
+  recalculateAndRender();
+}
+
+// ==================== EVENT WIRING ====================
+function bindEvents() {
+  dom.tabButtons.forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+  dom.openRateCardLink.addEventListener('click', () => switchTab('rates'));
+  dom.priceListEditRatesBtn.addEventListener('click', () => switchTab('rates'));
+  dom.editContainersLink.addEventListener('click', () => {
+    switchTab('rates');
+    dom.containerRateCardSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  dom.editServicesLink.addEventListener('click', () => {
+    switchTab('rates');
+    dom.servicesRateCardSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  // Price List Tab Quick Quote Links & Share Actions
+  dom.copyPriceListWaBtn.addEventListener('click', () => {
+    copyTextSafe(buildPriceListWhatsAppText(), 'Price list copied for WhatsApp!');
+  });
+  dom.printPriceListBtn.addEventListener('click', () => {
+    renderPrintPriceListSheet();
+    window.print();
+  });
+  dom.priceListContent.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-quick-quote]');
+    if (!btn) return;
+    const type = btn.dataset.quickQuote;
+    const itemId = btn.dataset.itemId;
+    if (type === 'lorry') {
+      calcState.calcMode = 'lorry';
+      calcState.vehicleId = itemId;
+    } else if (type === 'container-rental') {
+      calcState.calcMode = 'container';
+      calcState.containerDealType = 'rental';
+      calcState.containerId = itemId;
+    } else if (type === 'container-purchase') {
+      calcState.calcMode = 'container';
+      calcState.containerDealType = 'purchase';
+      calcState.containerId = itemId;
+    }
+    syncCalcInputsFromState();
+    switchTab('calculator');
+    showToast('Loaded item into calculator');
+  });
+
+  // Mode Switcher (Lorry Delivery vs Container Rental/Purchase)
+  dom.modeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.calcMode = btn.dataset.calcMode;
+      dom.modeBtns.forEach((b) => {
+        const isAct = b === btn;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-selected', String(isAct));
+      });
+      recalculateAndRender();
+    });
+  });
+
+  // Container Controls
+  dom.dealTypeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.containerDealType = btn.dataset.dealType;
+      dom.dealTypeBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      recalculateAndRender();
+    });
+  });
+  dom.containerGrid.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-container-id]');
+    if (!card) return;
+    calcState.containerId = card.dataset.containerId;
+    recalculateAndRender();
+  });
+  dom.containerQtyMinus.addEventListener('click', () => {
+    calcState.containerQty = Math.max(1, calcState.containerQty - 1);
+    recalculateAndRender();
+  });
+  dom.containerQtyPlus.addEventListener('click', () => {
+    calcState.containerQty += 1;
+    recalculateAndRender();
+  });
+  dom.rentalMonthsMinus.addEventListener('click', () => {
+    const minMos = Math.max(1, Math.floor(sanitizePositive(rateCard.containerRules?.minRentalMonths ?? 6)));
+    calcState.rentalMonths = Math.max(minMos, calcState.rentalMonths - 1);
+    recalculateAndRender();
+  });
+  dom.rentalMonthsPlus.addEventListener('click', () => {
+    calcState.rentalMonths += 1;
+    recalculateAndRender();
+  });
+  dom.billingModeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.rentalBillingMode = btn.dataset.billingMode;
+      dom.billingModeBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      recalculateAndRender();
+    });
+  });
+  dom.containerTransportBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.containerTransportMode = btn.dataset.cTransport;
+      dom.containerTransportBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      recalculateAndRender();
+    });
+  });
+
+  // Map Controls
+  dom.mapRecenterBtn.addEventListener('click', () => routeMap?.recenter());
+  dom.mapStyleBtn.addEventListener('click', () => {
+    if (!routeMap) return;
+    const style = routeMap.toggleStyle();
+    dom.mapStyleBtn.textContent = style === 'satellite' ? '🛰 Satellite' : '🗺 Street';
+  });
+  dom.mapExpandBtn.addEventListener('click', () => {
+    const expanded = dom.mapStage.classList.toggle('map-expanded');
+    dom.mapExpandBtn.textContent = expanded ? '⤡ Show Breakdown' : '⤢ Expand Map';
+    routeMap?.invalidateSize();
+    setTimeout(() => routeMap?.recenter(), 120);
+  });
+
+  // Autocomplete Dropdown
+  dom.placesDropdown.addEventListener('mousedown', (e) => {
+    const opt = e.target.closest('[data-place-idx]');
+    if (!opt) return;
+    e.preventDefault();
+    const chosen = activeAutocomplete.items[Number(opt.dataset.placeIdx)];
+    if (chosen) selectPlaceSuggestion(chosen);
+  });
+  document.addEventListener('click', (e) => {
+    if (!dom.placesDropdown.contains(e.target) && e.target !== activeAutocomplete.inputEl) {
+      hidePlacesDropdown();
+    }
+  });
+
+  // Quick Route Presets
+  dom.routePresetsList.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-preset-index]');
+    if (!btn) return;
+    const preset = ROUTE_PRESETS[Number(btn.dataset.presetIndex)];
+    if (!preset) return;
+    lastRouteGeometry = null;
+    lastRealDurationMin = null;
+    calcState.pickup = preset.pickup;
+    calcState.pickupCoords = null;
+    calcState.dropPoints = Array.isArray(preset.stops)
+      ? [
+          ...preset.stops.map((s, idx) => ({
+            id: `drop-${Date.now()}-${idx}`,
+            location: s.location,
+            coords: null,
+            type: s.type || 'dropoff',
+            legKm: s.legKm,
+          })),
+          {
+            id: `drop-${Date.now()}-last`,
+            location: preset.destination,
+            coords: null,
+            type: 'dropoff',
+            legKm: preset.distanceKm,
+          },
+        ]
+      : [
+          {
+            id: `drop-${Date.now()}-0`,
+            location: preset.destination,
+            coords: null,
+            type: 'dropoff',
+            legKm: preset.distanceKm,
+          },
+        ];
+    calcState.tolls = preset.tolls ?? 0;
+    syncCalcInputsFromState();
+    resolveRouteDistances({ allowOnline: true, updateTolls: false });
+    showToast(`Applied route: ${preset.label}`);
+  });
+
+  // Reverse Route Order
+  dom.swapRouteBtn.addEventListener('click', () => {
+    const drops = ensureDropPoints(calcState);
+    const full = [
+      { location: calcState.pickup, coords: calcState.pickupCoords },
+      ...drops.map((d) => ({ location: d.location, coords: d.coords })),
+    ].reverse();
+    calcState.pickup = full[0].location;
+    calcState.pickupCoords = full[0].coords;
+    calcState.dropPoints = full.slice(1).map((item, idx) => ({
+      id: drops[idx]?.id || `drop-${Date.now()}-${idx}`,
+      location: item.location,
+      coords: item.coords,
+      type: 'dropoff',
+      legKm: drops[idx]?.legKm ?? 15,
+    }));
+    dom.pickupInput.value = calcState.pickup;
+    renderDropPoints();
+    lastRouteGeometry = null;
+    resolveRouteDistances({ allowOnline: true, updateTolls: true });
+    showToast('Reversed route order');
+  });
+
+  // Trip Type
+  dom.tripTypeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.tripType = btn.dataset.tripType;
+      dom.tripTypeBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      recalculateAndRender();
+    });
+  });
+
+  // Pick-up Input
+  dom.pickupInput.addEventListener('focus', () => openAutocompleteFor(dom.pickupInput, 'pickup'));
+  dom.pickupInput.addEventListener('input', (e) => {
+    calcState.pickup = e.target.value;
+    calcState.pickupCoords = null;
+    lastRouteGeometry = null;
+    openAutocompleteFor(dom.pickupInput, 'pickup');
+    resolveRouteDistances({ allowOnline: false, updateTolls: true });
+  });
+  dom.pickupInput.addEventListener('keydown', handleAutocompleteKeydown);
+  dom.pickupInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (activeAutocomplete.inputEl === dom.pickupInput) hidePlacesDropdown();
+      if (calcState.pickup.trim() && !calcState.pickupCoords) {
+        resolveRouteDistances({ allowOnline: true, updateTolls: true });
+      }
+    }, 150);
+  });
+
+  // Grab-Style "+ Add Drop Point" Button
+  dom.addDropPointBtn.addEventListener('click', () => {
+    const drops = ensureDropPoints(calcState);
+    drops.push({
+      id: `drop-${Date.now()}`,
+      location: '',
+      coords: null,
+      type: 'dropoff',
+      legKm: 15,
+    });
+    lastRouteGeometry = null;
+    renderDropPoints();
+    recalculateAndRender();
+    const newInput = dom.dropPointsList.querySelector(
+      `input[data-drop-idx="${drops.length - 1}"][data-drop-field="location"]`
+    );
+    if (newInput) newInput.focus();
+    showToast(`Added Drop Point ${drops.length}`);
+  });
+
+  dom.recalcDistanceBtn.addEventListener('click', () => {
+    calcState.pickupCoords = null;
+    ensureDropPoints(calcState).forEach((d) => (d.coords = null));
+    resolveRouteDistances({ allowOnline: true, updateTolls: true });
+  });
+
+  // Dynamic Drop Points Delegation
+  dom.dropPointsList.addEventListener('focusin', (e) => {
+    if (e.target.dataset.dropField === 'location') {
+      openAutocompleteFor(e.target, 'drop', Number(e.target.dataset.dropIdx));
+    }
+  });
+  dom.dropPointsList.addEventListener('focusout', (e) => {
+    if (e.target.dataset.dropField === 'location') {
+      const idx = Number(e.target.dataset.dropIdx);
+      const inputEl = e.target;
+      setTimeout(() => {
+        if (activeAutocomplete.inputEl === inputEl) hidePlacesDropdown();
+        const drop = calcState.dropPoints[idx];
+        if (drop && drop.location.trim() && !drop.coords) {
+          resolveRouteDistances({ allowOnline: true, updateTolls: true });
+        }
+      }, 150);
+    }
+  });
+  dom.dropPointsList.addEventListener('keydown', (e) => {
+    if (e.target.dataset.dropField === 'location') handleAutocompleteKeydown(e);
+  });
+  dom.dropPointsList.addEventListener('input', (e) => {
+    const idx = Number(e.target.dataset.dropIdx);
+    const field = e.target.dataset.dropField;
+    const drop = calcState.dropPoints[idx];
+    if (!Number.isInteger(idx) || !field || !drop) return;
+
+    if (field === 'legKm') {
+      drop.legKm = sanitizePositive(e.target.value);
+      lastRealDurationMin = null;
+      setDistanceStatus('manual', 'Using manual leg distance (km).');
+      recalculateAndRender();
+    } else if (field === 'location') {
+      drop.location = e.target.value;
+      drop.coords = null;
+      lastRouteGeometry = null;
+      openAutocompleteFor(e.target, 'drop', idx);
+      resolveRouteDistances({ allowOnline: false, updateTolls: true });
+    }
+  });
+  dom.dropPointsList.addEventListener('click', (e) => {
+    const removeBtn = e.target.closest('[data-drop-remove]');
+    if (removeBtn && calcState.dropPoints.length > 1) {
+      calcState.dropPoints.splice(Number(removeBtn.dataset.dropRemove), 1);
+      lastRouteGeometry = null;
+      renderDropPoints();
+      resolveRouteDistances({ allowOnline: true, updateTolls: true });
+      return;
+    }
+
+    const moveBtn = e.target.closest('[data-drop-move]');
+    if (moveBtn) {
+      const idx = Number(moveBtn.dataset.dropMove);
+      const dir = Number(moveBtn.dataset.dir);
+      const target = idx + dir;
+      if (target >= 0 && target < calcState.dropPoints.length) {
+        const [item] = calcState.dropPoints.splice(idx, 1);
+        calcState.dropPoints.splice(target, 0, item);
+        lastRouteGeometry = null;
+        renderDropPoints();
+        resolveRouteDistances({ allowOnline: true, updateTolls: true });
+      }
+    }
+  });
+
+  // Inline RM/km Editor
+  dom.quickPerKmInput.addEventListener('input', (e) => {
+    const vehicle = rateCard.vehicles.find((v) => v.id === calcState.vehicleId);
+    if (!vehicle) return;
+    vehicle.perKmRate = sanitizePositive(e.target.value);
+    saveRateCard(rateCard);
+    renderRateCardTab();
+    recalculateAndRender();
+  });
+
+  // Lorry Selection & Upgrade
+  dom.vehicleGrid.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-vehicle-id]');
+    if (!card) return;
+    calcState.vehicleId = card.dataset.vehicleId;
+    recalculateAndRender();
+  });
+  dom.upgradeVehicleBtn.addEventListener('click', () => {
+    const upgradeId = dom.upgradeVehicleBtn.dataset.upgradeId;
+    if (!upgradeId) return;
+    calcState.vehicleId = upgradeId;
+    recalculateAndRender();
+    showToast(`Switched to ${lastComputedQuote.vehicle.name}`);
+  });
+
+  // Cargo & Speed Tier
+  dom.weightKgInput.addEventListener('input', (e) => {
+    calcState.weightKg = sanitizePositive(e.target.value);
+    recalculateAndRender();
+  });
+  dom.palletsInput.addEventListener('input', (e) => {
+    calcState.pallets = Math.floor(sanitizePositive(e.target.value));
+    recalculateAndRender();
+  });
+  dom.tierBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.serviceTier = btn.dataset.tier;
+      dom.tierBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      recalculateAndRender();
+    });
+  });
+
+  // Dynamic Services (Steppers & Toggles)
+  dom.dynamicServicesList.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-svc-step]');
+    if (!btn) return;
+    const svcId = btn.dataset.svcStep;
+    const delta = Number(btn.dataset.delta);
+    const current = sanitizePositive(calcState.serviceValues?.[svcId] ?? 0);
+    const next = Math.max(0, Math.round((current + delta) * 10) / 10);
+    calcState.serviceValues = { ...(calcState.serviceValues || {}), [svcId]: next };
+    recalculateAndRender();
+  });
+  dom.dynamicServicesList.addEventListener('change', (e) => {
+    const toggleId = e.target.dataset.svcToggle;
+    if (!toggleId) return;
+    calcState.serviceValues = {
+      ...(calcState.serviceValues || {}),
+      [toggleId]: e.target.checked,
+    };
+    recalculateAndRender();
+  });
+
+  // Tolls, Discount, Fuel, SST, Metadata
+  dom.tollsInput.addEventListener('input', (e) => {
+    calcState.tolls = sanitizePositive(e.target.value);
+    recalculateAndRender();
+  });
+  document.querySelectorAll('[data-add-toll]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.tolls = sanitizePositive(calcState.tolls) + Number(btn.dataset.addToll);
+      dom.tollsInput.value = calcState.tolls;
+      recalculateAndRender();
+    });
+  });
+  document.querySelectorAll('[data-clear-toll]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.tolls = 0;
+      dom.tollsInput.value = 0;
+      recalculateAndRender();
+    });
+  });
+  dom.discountValueInput.addEventListener('input', (e) => {
+    calcState.discountValue = sanitizePositive(e.target.value);
+    recalculateAndRender();
+  });
+  dom.discountTypeSelect.addEventListener('change', (e) => {
+    calcState.discountType = e.target.value;
+    recalculateAndRender();
+  });
+  dom.fuelSurchargeCheck.addEventListener('change', (e) => {
+    calcState.includeFuelSurcharge = e.target.checked;
+    recalculateAndRender();
+  });
+  dom.sstCheck.addEventListener('change', (e) => {
+    calcState.includeSst = e.target.checked;
+    recalculateAndRender();
+  });
+  dom.customerNameInput.addEventListener('input', (e) => {
+    calcState.customerName = e.target.value;
+  });
+  dom.notesInput.addEventListener('input', (e) => {
+    calcState.notes = e.target.value;
+  });
+
+  // Custom Price Adjustments
+  dom.addCustomItemBtn.addEventListener('click', () => {
+    calcState.customItems.push({ id: `ci-${Date.now()}`, label: '', amount: 50 });
+    renderCustomItemsEditor();
+    recalculateAndRender();
+  });
+  dom.customItemsEditor.addEventListener('input', (e) => {
+    const idx = Number(e.target.dataset.customIdx);
+    const field = e.target.dataset.customField;
+    if (!Number.isInteger(idx) || !field || !calcState.customItems[idx]) return;
+    if (field === 'label') {
+      calcState.customItems[idx].label = e.target.value;
+    } else if (field === 'amount') {
+      const parsed = Number(e.target.value);
+      calcState.customItems[idx].amount = Number.isFinite(parsed) ? parsed : 0;
+    }
+    recalculateAndRender();
+  });
+  dom.customItemsEditor.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-custom-remove]');
+    if (!btn) return;
+    calcState.customItems.splice(Number(btn.dataset.customRemove), 1);
+    renderCustomItemsEditor();
+    recalculateAndRender();
+  });
+  dom.customPriceToggle.addEventListener('change', (e) => {
+    calcState.customPriceEnabled = e.target.checked;
+    if (calcState.customPriceEnabled && calcState.customPriceOverride === '') {
+      const currentCalc = lastComputedQuote?.amounts?.calculatedGrandTotal || 0;
+      calcState.customPriceOverride = Math.round(currentCalc);
+      dom.customPriceOverrideInput.value = calcState.customPriceOverride;
+    }
+    recalculateAndRender();
+  });
+  dom.customPriceOverrideInput.addEventListener('input', (e) => {
+    const raw = e.target.value;
+    calcState.customPriceOverride = raw === '' ? '' : sanitizePositive(raw);
+    recalculateAndRender();
+  });
+
+  // Footer Actions
+  dom.saveQuoteBtn.addEventListener('click', () => {
+    const quote = lastComputedQuote || getActiveQuote(calcState);
+    const quoteNumber = nextQuoteNumber(rateCard.company.quotePrefix);
+    savedQuotes.unshift({
+      id: `q-${Date.now()}`,
+      quoteNumber,
+      createdAt: new Date().toISOString(),
+      vehicleName: quote.vehicle.name,
+      totalTripKm: quote.totalTripKm,
+      grandTotal: quote.amounts.grandTotal,
+      input: JSON.parse(JSON.stringify(calcState)),
+    });
+    saveQuotesList(savedQuotes);
+    renderSavedQuotes();
+    showToast(`Saved quotation ${quoteNumber}`);
+  });
+  dom.copyWhatsappBtn.addEventListener('click', () => {
+    const quote = lastComputedQuote || getActiveQuote(calcState);
+    const text = buildWhatsAppSummary(buildCalculatorInput(calcState), quote, rateCard.company);
+    copyTextSafe(text, 'WhatsApp quote copied!');
+  });
+  dom.printQuoteBtn.addEventListener('click', () => {
+    renderPrintSheet();
+    window.print();
+  });
+  dom.resetCalcBtn.addEventListener('click', () => {
+    calcState = createInitialCalcState();
+    lastRouteGeometry = null;
+    lastRealDurationMin = null;
+    syncCalcInputsFromState();
+    resolveRouteDistances({ allowOnline: true, updateTolls: false });
+    showToast('Calculator reset');
+  });
+
+  // ==================== RATE CARD EVENTS ====================
+  dom.rateCardVehiclesBody.addEventListener('input', (e) => {
+    const idx = Number(e.target.dataset.vIdx);
+    const field = e.target.dataset.vField;
+    if (!Number.isInteger(idx) || !field || !rateCard.vehicles[idx]) return;
+    const val = field === 'name' ? e.target.value : sanitizePositive(e.target.value);
+    rateCard.vehicles[idx][field] = val;
+    if (field === 'name') rateCard.vehicles[idx].shortName = val.slice(0, 14);
+    saveRateCard(rateCard);
+    recalculateAndRender();
+  });
+  dom.rateCardVehiclesBody.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-v-delete]');
+    if (!delBtn || rateCard.vehicles.length <= 1) return;
+    const removed = rateCard.vehicles.splice(Number(delBtn.dataset.vDelete), 1)[0];
+    saveRateCard(rateCard);
+    renderRateCardTab();
+    recalculateAndRender();
+    showToast(`Removed ${removed.name}`);
+  });
+  dom.addVehicleBtn.addEventListener('click', () => {
+    rateCard.vehicles.push({
+      id: `lorry-${Date.now()}`,
+      name: '8-Ton Lorry (20 ft)',
+      shortName: '8-Ton (20ft)',
+      subtitle: 'Custom heavy lorry',
+      maxWeightKg: 8000,
+      maxPallets: 12,
+      maxCbm: 34,
+      baseRate: 420,
+      includedKm: 20,
+      perKmRate: 4.4,
+      overweightPer100Kg: 22,
+      extraPalletFee: 70,
+      iconType: 'lorry-5t',
+    });
+    saveRateCard(rateCard);
+    renderRateCardTab();
+    recalculateAndRender();
+    showToast('Added new lorry size');
+  });
+
+  // Editable Container Price List
+  dom.addContainerBtn.addEventListener('click', () => {
+    if (!Array.isArray(rateCard.containers)) rateCard.containers = [];
+    rateCard.containers.push({
+      id: `cont-${Date.now()}`,
+      name: '20ft Reefer Container',
+      shortName: '20ft Reefer',
+      dimensions: '6.06 × 2.44 × 2.59 m',
+      rentalPrice: 3500,
+      purchasePrice: 38000,
+      kvTransportFee: 5000,
+    });
+    saveRateCard(rateCard);
+    renderRateCardContainers();
+    recalculateAndRender();
+    showToast('Added new container item');
+  });
+  dom.rateCardContainersBody.addEventListener('input', (e) => {
+    const idx = Number(e.target.dataset.cIdx);
+    const field = e.target.dataset.cField;
+    if (!Number.isInteger(idx) || !field || !rateCard.containers?.[idx]) return;
+    if (field === 'name' || field === 'dimensions') {
+      rateCard.containers[idx][field] = e.target.value;
+      if (field === 'name') rateCard.containers[idx].shortName = e.target.value.slice(0, 12);
+    } else {
+      rateCard.containers[idx][field] = sanitizePositive(e.target.value);
+    }
+    saveRateCard(rateCard);
+    recalculateAndRender();
+  });
+  dom.rateCardContainersBody.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-c-delete]');
+    if (!delBtn || !rateCard.containers || rateCard.containers.length <= 1) return;
+    const [removed] = rateCard.containers.splice(Number(delBtn.dataset.cDelete), 1);
+    saveRateCard(rateCard);
+    renderRateCardContainers();
+    recalculateAndRender();
+    showToast(`Removed "${removed?.name || 'container'}"`);
+  });
+  dom.containerRuleInputs.forEach((input) => {
+    const handler = () => {
+      const key = input.dataset.crule;
+      if (!rateCard.containerRules) rateCard.containerRules = {};
+      rateCard.containerRules[key] =
+        key === 'rentalBillingMode' ? input.value : sanitizePositive(input.value);
+      if (key === 'rentalBillingMode') {
+        calcState.rentalBillingMode = input.value;
+        dom.billingModeBtns.forEach((b) =>
+          b.classList.toggle('active', b.dataset.billingMode === calcState.rentalBillingMode)
+        );
+      }
+      saveRateCard(rateCard);
+      recalculateAndRender();
+    };
+    input.addEventListener('input', handler);
+    input.addEventListener('change', handler);
+  });
+
+  // Editable Services & Suggested Add-Ons
+  dom.addCustomServiceBtn.addEventListener('click', () => {
+    if (!Array.isArray(rateCard.services)) rateCard.services = [];
+    rateCard.services.push({
+      id: `svc-${Date.now()}`,
+      name: 'New Add-On Service',
+      description: 'Custom service charge',
+      chargeType: 'flat',
+      rate: 50,
+      unit: 'unit',
+      step: 1,
+    });
+    saveRateCard(rateCard);
+    renderRateCardServices();
+    recalculateAndRender();
+    showToast('Added new custom add-on option');
+  });
+  dom.suggestedServicesList.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-add-suggested]');
+    if (!chip) return;
+    const pool = [...DEFAULT_SERVICES, ...SUGGESTED_SERVICES];
+    const preset = pool.find((s) => s.id === chip.dataset.addSuggested);
+    if (!preset) return;
+    if (!Array.isArray(rateCard.services)) rateCard.services = [];
+    rateCard.services.push({ ...preset });
+    saveRateCard(rateCard);
+    renderRateCardServices();
+    recalculateAndRender();
+    showToast(`Added "${preset.name}" to calculator`);
+  });
+  dom.rateCardServicesBody.addEventListener('input', (e) => {
+    const idx = Number(e.target.dataset.sIdx);
+    const field = e.target.dataset.sField;
+    if (!Number.isInteger(idx) || !field || !rateCard.services?.[idx]) return;
+    rateCard.services[idx][field] =
+      field === 'rate' ? sanitizePositive(e.target.value) : e.target.value;
+    saveRateCard(rateCard);
+    recalculateAndRender();
+  });
+  dom.rateCardServicesBody.addEventListener('change', (e) => {
+    const idx = Number(e.target.dataset.sIdx);
+    const field = e.target.dataset.sField;
+    if (field !== 'chargeType' || !rateCard.services?.[idx]) return;
+    rateCard.services[idx].chargeType = e.target.value;
+    if (e.target.value === 'stepper' && !rateCard.services[idx].unit) {
+      rateCard.services[idx].unit = 'unit';
+    }
+    const svcId = rateCard.services[idx].id;
+    if (calcState.serviceValues && svcId in calcState.serviceValues) {
+      delete calcState.serviceValues[svcId];
+    }
+    saveRateCard(rateCard);
+    renderRateCardServices();
+    recalculateAndRender();
+  });
+  dom.rateCardServicesBody.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-s-delete]');
+    if (!delBtn || !rateCard.services) return;
+    const [removed] = rateCard.services.splice(Number(delBtn.dataset.sDelete), 1);
+    if (removed && calcState.serviceValues) delete calcState.serviceValues[removed.id];
+    saveRateCard(rateCard);
+    renderRateCardServices();
+    recalculateAndRender();
+    showToast(`Removed "${removed?.name || 'option'}"`);
+  });
+
+  // Global Rules & Company
+  dom.ruleInputs.forEach((input) => {
+    input.addEventListener('input', () => {
+      rateCard.rules[input.dataset.rule] = sanitizePositive(input.value);
+      saveRateCard(rateCard);
+      renderDynamicRuleLabels();
+      recalculateAndRender();
+    });
+  });
+  dom.companyInputs.forEach((input) => {
+    input.addEventListener('input', () => {
+      rateCard.company[input.dataset.company] = input.value;
+      saveRateCard(rateCard);
+      renderDynamicRuleLabels();
+      renderPriceListTab();
+    });
+  });
+  dom.exportRatesBtn.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(rateCard, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `haulrate-price-list-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported rate card JSON');
+  });
+  dom.importRatesInput.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!Array.isArray(parsed.vehicles) || parsed.vehicles.length === 0) {
+        throw new Error('Invalid');
+      }
+      rateCard = {
+        company: { ...rateCard.company, ...(parsed.company || {}) },
+        vehicles: parsed.vehicles,
+        rules: { ...rateCard.rules, ...(parsed.rules || {}) },
+        services: Array.isArray(parsed.services) ? parsed.services : rateCard.services,
+        containers: Array.isArray(parsed.containers) ? parsed.containers : rateCard.containers,
+        containerRules: { ...(rateCard.containerRules || {}), ...(parsed.containerRules || {}) },
+      };
+      saveRateCard(rateCard);
+      renderRateCardTab();
+      renderDynamicRuleLabels();
+      recalculateAndRender();
+      showToast('Imported rate card!');
+    } catch {
+      showToast('Failed to import JSON.');
+    } finally {
+      e.target.value = '';
+    }
+  });
+  dom.resetRatesBtn.addEventListener('click', () => {
+    rateCard = resetRateCardStorage();
+    renderRateCardTab();
+    renderDynamicRuleLabels();
+    recalculateAndRender();
+    showToast('Restored default price list & rates');
+  });
+
+  // ==================== SAVED QUOTES EVENTS ====================
+  dom.savedQuotesList.addEventListener('click', (e) => {
+    const loadBtn = e.target.closest('[data-quote-load]');
+    if (loadBtn) {
+      const found = savedQuotes.find((q) => q.id === loadBtn.dataset.quoteLoad);
+      if (!found) return;
+      const loaded = JSON.parse(JSON.stringify(found.input));
+      ensureDropPoints(loaded);
+      if (!loaded.serviceValues) {
+        loaded.serviceValues = {
+          manpower: loaded.loadersCount || 0,
+          waiting: loaded.waitingHours || 0,
+          tailgate: Boolean(loaded.tailgate),
+          pallet_jack: Boolean(loaded.palletJack),
+          cold_chain: Boolean(loaded.coldChain),
+          special_handling: Boolean(loaded.specialHandling),
+        };
+      }
+      calcState = loaded;
+      lastRouteGeometry = null;
+      syncCalcInputsFromState();
+      switchTab('calculator');
+      resolveRouteDistances({ allowOnline: true, updateTolls: false });
+      showToast(`Loaded ${found.quoteNumber}`);
+      return;
+    }
+
+    const copyBtn = e.target.closest('[data-quote-copy]');
+    if (copyBtn) {
+      const found = savedQuotes.find((q) => q.id === copyBtn.dataset.quoteCopy);
+      if (!found) return;
+      const computed = getActiveQuote(found.input);
+      const msg = buildWhatsAppSummary(
+        buildCalculatorInput(found.input),
+        computed,
+        rateCard.company,
+        found.quoteNumber
+      );
+      copyTextSafe(msg, `Copied ${found.quoteNumber} for WhatsApp`);
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-quote-delete]');
+    if (delBtn) {
+      savedQuotes = savedQuotes.filter((q) => q.id !== delBtn.dataset.quoteDelete);
+      saveQuotesList(savedQuotes);
+      renderSavedQuotes();
+      showToast('Quote deleted');
+    }
+  });
+  dom.clearQuotesBtn.addEventListener('click', () => {
+    if (savedQuotes.length === 0) return;
+    savedQuotes = [];
+    saveQuotesList(savedQuotes);
+    renderSavedQuotes();
+    showToast('Cleared quote history');
+  });
+
+  // ==================== TEAM & USER ACCESS EVENTS ====================
+  dom.activeUserPill.addEventListener('click', () => {
+    const perms = getUserPermissions(getCurrentUser(accessState));
+    if (perms.canManageTeam) {
+      switchTab('access');
+    } else {
+      showToast(`Signed in as ${getCurrentUser(accessState).name}`);
+    }
+  });
+  dom.returnOwnerBtn.addEventListener('click', () => {
+    const owner = accessState.members.find((m) => m.role === 'owner') || accessState.members[0];
+    accessState.currentUserId = owner.id;
+    saveAccessState(accessState);
+    renderTeamAccessTab();
+    showToast(`Switched back to ${owner.name}`);
+  });
+  dom.inviteMemberForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = dom.inviteNameInput.value.trim();
+    const contact = dom.inviteContactInput.value.trim();
+    const role = dom.inviteRoleSelect.value;
+    if (!name || !contact) return;
+
+    const newMember = {
+      id: `usr-${Date.now()}`,
+      name,
+      contact,
+      role,
+      status: 'invited',
+      invitedAt: new Date().toISOString(),
+      inviteCode: generateInviteCode(),
+    };
+    accessState.members.push(newMember);
+    saveAccessState(accessState);
+    renderTeamAccessTab();
+
+    latestInvitedMember = newMember;
+    dom.latestInviteName.textContent = `${newMember.name} (${ROLES[role].label})`;
+    dom.latestInviteUrlInput.value = buildInviteUrl(newMember, rateCard.company.name);
+    dom.latestInviteBox.classList.remove('hidden');
+
+    dom.inviteNameInput.value = '';
+    dom.inviteContactInput.value = '';
+    showToast(`Invite created for ${newMember.name}`);
+  });
+  dom.copyInviteLinkBtn.addEventListener('click', () => {
+    if (dom.latestInviteUrlInput.value) {
+      copyTextSafe(dom.latestInviteUrlInput.value, 'Invite link copied!');
+    }
+  });
+  dom.copyInviteWaBtn.addEventListener('click', () => {
+    if (!latestInvitedMember) return;
+    const url = buildInviteUrl(latestInvitedMember, rateCard.company.name);
+    const roleLabel = ROLES[latestInvitedMember.role]?.label || 'Member';
+    const msg = `Hi ${latestInvitedMember.name}, you've been invited to *${rateCard.company.name}* as *${roleLabel}*.\n\nOpen your invite link:\n${url}\n\nAccess Code: ${latestInvitedMember.inviteCode}`;
+    copyTextSafe(msg, 'WhatsApp invite copied!');
+  });
+  dom.teamMembersTableBody.addEventListener('change', (e) => {
+    const memberId = e.target.dataset.memberRole;
+    if (!memberId) return;
+    const member = accessState.members.find((m) => m.id === memberId);
+    if (!member) return;
+    member.role = e.target.value;
+    saveAccessState(accessState);
+    renderTeamAccessTab();
+    showToast(`Updated ${member.name}'s role to ${ROLES[member.role].label}`);
+  });
+  dom.teamMembersTableBody.addEventListener('click', (e) => {
+    const copyBtn = e.target.closest('[data-member-copy-link]');
+    if (copyBtn) {
+      const member = accessState.members.find((m) => m.id === copyBtn.dataset.memberCopyLink);
+      if (member) copyTextSafe(buildInviteUrl(member, rateCard.company.name), `Invite link copied for ${member.name}`);
+      return;
+    }
+    const previewBtn = e.target.closest('[data-member-preview]');
+    if (previewBtn) {
+      const member = accessState.members.find((m) => m.id === previewBtn.dataset.memberPreview);
+      if (!member) return;
+      accessState.currentUserId = member.id;
+      saveAccessState(accessState);
+      renderTeamAccessTab();
+      showToast(`Previewing workspace as ${member.name} (${ROLES[member.role].label})`);
+      return;
+    }
+    const toggleBtn = e.target.closest('[data-member-toggle]');
+    if (toggleBtn) {
+      const member = accessState.members.find((m) => m.id === toggleBtn.dataset.memberToggle);
+      if (!member) return;
+      member.status = member.status === 'suspended' ? 'active' : 'suspended';
+      saveAccessState(accessState);
+      renderTeamAccessTab();
+      showToast(`${member.name} is now ${member.status}`);
+      return;
+    }
+    const remBtn = e.target.closest('[data-member-remove]');
+    if (remBtn) {
+      const id = remBtn.dataset.memberRemove;
+      accessState.members = accessState.members.filter((m) => m.id !== id);
+      if (accessState.currentUserId === id) accessState.currentUserId = accessState.members[0].id;
+      saveAccessState(accessState);
+      renderTeamAccessTab();
+      showToast('Member removed');
+    }
+  });
+  dom.acceptInviteBtn.addEventListener('click', () => {
+    if (!pendingIncomingInvite) return;
+    let member = accessState.members.find((m) => m.inviteCode === pendingIncomingInvite.code);
+    if (!member) {
+      member = {
+        id: `usr-${Date.now()}`,
+        name: pendingIncomingInvite.name,
+        contact: pendingIncomingInvite.contact || 'Invited Member',
+        role: pendingIncomingInvite.role,
+        status: 'active',
+        invitedAt: new Date().toISOString(),
+        inviteCode: pendingIncomingInvite.code || generateInviteCode(),
+      };
+      accessState.members.push(member);
+    } else {
+      member.status = 'active';
+    }
+    accessState.currentUserId = member.id;
+    saveAccessState(accessState);
+    dom.inviteModal.classList.add('hidden');
+    history.replaceState(null, '', window.location.pathname);
+    renderTeamAccessTab();
+    showToast(`Welcome, ${member.name}!`);
+  });
+  dom.dismissInviteBtn.addEventListener('click', () => {
+    dom.inviteModal.classList.add('hidden');
+    history.replaceState(null, '', window.location.pathname);
+  });
+}
+
+// ==================== BOOT ====================
+function init() {
+  routeMap = new InteractiveRouteMap(dom.routeMapContainer, {
+    onPinDragEnd: handleMapPinDrag,
+  });
+  renderPresets();
+  renderRateCardTab();
+  renderSavedQuotes();
+  renderTeamAccessTab();
+  renderPriceListTab();
+  bindEvents();
+  syncCalcInputsFromState();
+  checkIncomingInviteHash();
+  resolveRouteDistances({ allowOnline: true, updateTolls: false });
+}
+
+init();
