@@ -109,7 +109,11 @@ export class InteractiveRouteMap {
       (w) => Number.isFinite(w.lat) && Number.isFinite(w.lng)
     );
 
-    if (validWaypoints.length === 0) return;
+    if (validWaypoints.length === 0) {
+      this.lastBounds = null;
+      this.map.setView([3.139, 101.6869], 10);
+      return;
+    }
 
     // 1. Draw road route polyline (OSRM real road geometry or curved fallback line)
     const lineCoords =

@@ -70,15 +70,15 @@ function escapeHtml(value) {
 function createInitialCalcState() {
   return {
     calcMode: 'lorry', // 'lorry' | 'container'
-    pickup: 'Port Klang (Northport / Westports)',
-    pickupCoords: { lat: 3.0007, lng: 101.3928 },
+    pickup: '',
+    pickupCoords: null,
     dropPoints: [
       {
         id: 'drop-1',
-        location: 'Shah Alam',
-        coords: { lat: 3.0738, lng: 101.5183 },
+        location: '',
+        coords: null,
         type: 'dropoff',
-        legKm: 28,
+        legKm: 0,
       },
     ],
     tripType: 'one-way',
@@ -89,12 +89,12 @@ function createInitialCalcState() {
     rentalMonths: 6,
     rentalBillingMode: 'per-month',
     containerTransportMode: 'klang-valley',
-    weightKg: 1800,
-    pallets: 4,
+    weightKg: 0,
+    pallets: 0,
     cbm: 0,
     serviceTier: 'standard',
     serviceValues: {},
-    tolls: 12,
+    tolls: 0,
     includeFuelSurcharge: true,
     includeSst: true,
     discountType: 'percent',
@@ -804,11 +804,15 @@ function updateInteractiveMap(quote) {
   });
 
   const driveTime = formatDriveDuration(quote.totalTripKm, quote.tripType);
-  dom.mapDriveBadge.textContent = `${quote.totalTripKm.toLocaleString()} km · ${driveTime}`;
+  dom.mapDriveBadge.textContent =
+    quote.totalTripKm > 0
+      ? `${quote.totalTripKm.toLocaleString()} km · ${driveTime}`
+      : '0 km';
 }
 
 // ==================== CALCULATOR RENDERERS ====================
 function renderPresets() {
+  if (!dom.routePresetsList) return;
   dom.routePresetsList.innerHTML = ROUTE_PRESETS.map(
     (p, idx) =>
       `<button type="button" class="preset-chip" data-preset-index="${idx}">${escapeHtml(p.label)}</button>`
@@ -959,22 +963,36 @@ function renderContainers() {
     .join('');
 }
 
+function hasEnteredRoute(state = calcState) {
+  const drops = ensureDropPoints(state);
+  return Boolean(
+    (state.pickup && state.pickup.trim()) ||
+      drops.some((d) => (d.location && d.location.trim()) || sanitizePositive(d.legKm) > 0)
+  );
+}
+
 function renderVehicles() {
   if (!rateCard.vehicles.some((v) => v.id === calcState.vehicleId)) {
     calcState.vehicleId = rateCard.vehicles[0]?.id || '';
   }
 
+  const routeActive = hasEnteredRoute(calcState);
+
   dom.vehicleGrid.innerHTML = rateCard.vehicles
     .map((v) => {
       const isActive = v.id === calcState.vehicleId;
-      const previewQuote = calculateFreightQuote(
-        buildCalculatorInput({
-          ...calcState,
-          vehicleId: v.id,
-          customPriceEnabled: isActive ? calcState.customPriceEnabled : false,
-        }),
-        rateCard
-      );
+      let priceLabel = `From RM ${Number(v.baseRate).toFixed(0)}`;
+      if (routeActive) {
+        const previewQuote = calculateFreightQuote(
+          buildCalculatorInput({
+            ...calcState,
+            vehicleId: v.id,
+            customPriceEnabled: isActive ? calcState.customPriceEnabled : false,
+          }),
+          rateCard
+        );
+        priceLabel = formatRM(previewQuote.amounts.grandTotal);
+      }
       return `
         <button
           type="button"
@@ -985,7 +1003,7 @@ function renderVehicles() {
         >
           <div class="lorry-card-top">
             <div class="lorry-icon">${getVehicleSvg(v.iconType)}</div>
-            <span class="lorry-live-price">${formatRM(previewQuote.amounts.grandTotal)}</span>
+            <span class="lorry-live-price">${escapeHtml(priceLabel)}</span>
           </div>
           <div class="lorry-name">${escapeHtml(v.name)}</div>
           <div class="lorry-spec">Max ${(v.maxWeightKg / 1000).toFixed(0)}T (${v.maxWeightKg.toLocaleString()} kg) · ${v.maxPallets} pallets</div>
@@ -1165,11 +1183,42 @@ function recalculateAndRender() {
 
   renderCalculatorServices();
 
+  const drops = ensureDropPoints(calcState);
+  const routeActive = hasEnteredRoute(calcState);
+  const showEmptyLorryQuote = !isContainerMode && !routeActive && !calcState.customPriceEnabled;
+
+  if (showEmptyLorryQuote) {
+    dom.grandTotalDisplay.textContent = 'RM 0.00';
+    dom.grandTotalFooter.textContent = 'RM 0.00';
+    dom.subtotalDisplay.textContent = 'RM 0.00';
+    dom.footerMetaLine.textContent = `Enter pick-up & drop-off · ${quote.vehicle.name}`;
+    dom.quoteRoutePreview.textContent = 'Enter pick-up & drop-off';
+    dom.dropsCounterLabel.textContent = `${drops.length} drop point${drops.length > 1 ? 's' : ''} · 0 km`;
+    dom.metricDistance.textContent = '0 km';
+    dom.metricPerKm.textContent = '—';
+    dom.metricPerPallet.textContent = '—';
+    dom.quoteTripBadge.textContent =
+      quote.tripType === 'round-loaded'
+        ? 'Round-Trip · Backload'
+        : quote.tripType === 'round-empty'
+        ? 'Round-Trip · Empty'
+        : 'One-Way';
+    dom.breakdownSubtitle.textContent = `${quote.vehicle.name} · Base ${formatRM(quote.vehicle.baseRate)} + RM ${Number(quote.vehicle.perKmRate).toFixed(2)}/km`;
+    dom.quoteBreakdownList.innerHTML = `<div class="empty-services-note" style="grid-column:1/-1;">Enter your pick-up and drop-off locations on the left to calculate the exact price.</div>`;
+    dom.sstRow.classList.add('hidden');
+    dom.customOverrideRow.classList.add('hidden');
+    dom.grandTotalLabel.textContent = 'Grand Total (MYR)';
+    dom.customPriceInputWrap.classList.toggle('active', Boolean(calcState.customPriceEnabled));
+    dom.customPriceOverrideInput.disabled = !calcState.customPriceEnabled;
+    updateInteractiveMap({ ...quote, totalTripKm: 0 });
+    renderPriceListTab();
+    return;
+  }
+
   dom.grandTotalDisplay.textContent = formatRM(quote.amounts.grandTotal);
   dom.grandTotalFooter.textContent = formatRM(quote.amounts.grandTotal);
   dom.subtotalDisplay.textContent = formatRM(quote.amounts.subtotalAfterDiscount);
 
-  const drops = ensureDropPoints(calcState);
   const extraDrops = Math.max(0, drops.length - 1);
   dom.dropsCounterLabel.textContent =
     extraDrops > 0
@@ -2286,47 +2335,49 @@ function bindEvents() {
     }
   });
 
-  // Quick Route Presets
-  dom.routePresetsList.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-preset-index]');
-    if (!btn) return;
-    const preset = ROUTE_PRESETS[Number(btn.dataset.presetIndex)];
-    if (!preset) return;
-    lastRouteGeometry = null;
-    lastRealDurationMin = null;
-    calcState.pickup = preset.pickup;
-    calcState.pickupCoords = null;
-    calcState.dropPoints = Array.isArray(preset.stops)
-      ? [
-          ...preset.stops.map((s, idx) => ({
-            id: `drop-${Date.now()}-${idx}`,
-            location: s.location,
-            coords: null,
-            type: s.type || 'dropoff',
-            legKm: s.legKm,
-          })),
-          {
-            id: `drop-${Date.now()}-last`,
-            location: preset.destination,
-            coords: null,
-            type: 'dropoff',
-            legKm: preset.distanceKm,
-          },
-        ]
-      : [
-          {
-            id: `drop-${Date.now()}-0`,
-            location: preset.destination,
-            coords: null,
-            type: 'dropoff',
-            legKm: preset.distanceKm,
-          },
-        ];
-    calcState.tolls = preset.tolls ?? 0;
-    syncCalcInputsFromState();
-    resolveRouteDistances({ allowOnline: true, updateTolls: false });
-    showToast(`Applied route: ${preset.label}`);
-  });
+  // Quick Route Presets (if container present)
+  if (dom.routePresetsList) {
+    dom.routePresetsList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-preset-index]');
+      if (!btn) return;
+      const preset = ROUTE_PRESETS[Number(btn.dataset.presetIndex)];
+      if (!preset) return;
+      lastRouteGeometry = null;
+      lastRealDurationMin = null;
+      calcState.pickup = preset.pickup;
+      calcState.pickupCoords = null;
+      calcState.dropPoints = Array.isArray(preset.stops)
+        ? [
+            ...preset.stops.map((s, idx) => ({
+              id: `drop-${Date.now()}-${idx}`,
+              location: s.location,
+              coords: null,
+              type: s.type || 'dropoff',
+              legKm: s.legKm,
+            })),
+            {
+              id: `drop-${Date.now()}-last`,
+              location: preset.destination,
+              coords: null,
+              type: 'dropoff',
+              legKm: preset.distanceKm,
+            },
+          ]
+        : [
+            {
+              id: `drop-${Date.now()}-0`,
+              location: preset.destination,
+              coords: null,
+              type: 'dropoff',
+              legKm: preset.distanceKm,
+            },
+          ];
+      calcState.tolls = preset.tolls ?? 0;
+      syncCalcInputsFromState();
+      resolveRouteDistances({ allowOnline: true, updateTolls: false });
+      showToast(`Applied route: ${preset.label}`);
+    });
+  }
 
   // Reverse Route Order
   dom.swapRouteBtn.addEventListener('click', () => {

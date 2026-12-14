@@ -136,13 +136,10 @@
                   </button>
                 </div>
 
-                <div class="distance-status" id="distanceStatus">
+                <div class="distance-status manual" id="distanceStatus">
                   <span class="status-dot"></span>
-                  <span id="distanceStatusText">Enter pick-up &amp; drop-off to calculate distance.</span>
+                  <span id="distanceStatusText">Enter pick-up &amp; drop-off to calculate distance &amp; price.</span>
                 </div>
-
-                <!-- Quick Highway Presets -->
-                <div class="presets-strip" id="routePresetsList"></div>
               </div>
 
               <!-- SECTION 2A: CHOOSE LORRY SIZE (Lorry Delivery Mode) -->
@@ -269,17 +266,17 @@
                   <div class="compact-3-grid">
                     <label class="field">
                       <span>Weight (kg)</span>
-                      <input type="number" id="weightKgInput" min="0" step="50" value="1800" />
-                      <small class="field-hint" id="weightTonsHint">1.80 tons</small>
+                      <input type="number" id="weightKgInput" min="0" step="50" value="0" />
+                      <small class="field-hint" id="weightTonsHint">0.00 tons</small>
                     </label>
                     <label class="field">
                       <span>Pallets</span>
-                      <input type="number" id="palletsInput" min="0" step="1" value="4" />
+                      <input type="number" id="palletsInput" min="0" step="1" value="0" />
                       <small class="field-hint" id="palletCapHint">of 6 max</small>
                     </label>
                     <label class="field">
                       <span>Tolls (RM)</span>
-                      <input type="number" id="tollsInput" min="0" step="1" value="12" />
+                      <input type="number" id="tollsInput" min="0" step="1" value="0" />
                       <div class="mini-toll-chips">
                         <button type="button" class="mini-chip" data-add-toll="20">+20</button>
                         <button type="button" class="mini-chip" data-add-toll="50">+50</button>
@@ -370,8 +367,8 @@
             <div class="route-map-panel">
               <div class="map-floating-pill">
                 <span class="map-pill-badge" id="quoteTripBadge">One-Way</span>
-                <span class="map-pill-route" id="quoteRoutePreview">Port Klang → Shah Alam</span>
-                <span class="map-pill-stat tabular" id="mapDriveBadge">28 km · ~35 min</span>
+                <span class="map-pill-route" id="quoteRoutePreview">Enter pick-up &amp; drop-off</span>
+                <span class="map-pill-stat tabular" id="mapDriveBadge">0 km</span>
               </div>
 
               <div class="map-controls-bar">
