@@ -2,15 +2,23 @@ import {
   ROUTE_PRESETS,
   DEFAULT_SERVICES,
   SUGGESTED_SERVICES,
+  DEFAULT_COLD_ROOM_ITEMS,
   getVehicleSvg,
 } from './defaults.js';
 import {
   calculateFreightQuote,
   calculateContainerQuote,
+  calculateColdRoomQuote,
   buildWhatsAppSummary,
   formatRM,
   sanitizePositive,
 } from './calculator.js';
+import {
+  getAllZoneRateRows,
+  getZoneStates,
+  findZoneRate,
+  getZonePriceForVehicle,
+} from './zoneRates.js';
 import {
   matchLocalLocation,
   estimateLocalLegDistance,
@@ -70,7 +78,8 @@ function escapeHtml(value) {
 
 function createInitialCalcState() {
   return {
-    calcMode: 'lorry', // 'lorry' | 'container'
+    calcMode: 'lorry', // 'lorry' | 'coldroom' | 'container'
+    pricingBasis: 'auto', // 'auto' | 'zone' | 'distance'
     pickup: '',
     pickupCoords: null,
     dropPoints: [
@@ -90,6 +99,10 @@ function createInitialCalcState() {
     rentalMonths: 6,
     rentalBillingMode: 'per-month',
     containerTransportMode: 'klang-valley',
+    coldRoomStorageEnabled: true,
+    coldRoomPallets: 5,
+    coldRoomDays: 14,
+    coldRoomQuantities: {},
     weightKg: 0,
     pallets: 0,
     cbm: 0,
@@ -129,6 +142,13 @@ let feedbackType = 'improvement'; // 'improvement' | 'complaint' | 'pricing'
 let feedbackAttachments = []; // [{ id, file, previewUrl }]
 const GITHUB_REPO = 'skhairulnisa/transport-price-calculator';
 
+// Price List UI filter state
+let priceListSubTab = 'coldtruck'; // 'coldtruck' | 'coldroom' | 'container' | 'distance'
+let zoneSelectedTonne = '1ton';    // '1ton' | '3ton' | '5ton'
+let zoneSearchQuery = '';
+let zoneStateFilter = 'ALL';
+let zoneRowLimit = 100;
+
 // Autocomplete controller state
 let activeAutocomplete = {
   inputEl: null,
@@ -161,9 +181,35 @@ const dom = {
   returnOwnerBtn: document.getElementById('returnOwnerBtn'),
   placesDropdown: document.getElementById('placesDropdown'),
 
-  // Mode Switcher & Container Controls
+  // Mode Switcher & Container / Cold Room / Zone Controls
   modeBtns: document.querySelectorAll('[data-calc-mode]'),
+  routeSection: document.getElementById('routeSection'),
+  routeMapPanel: document.querySelector('.route-map-panel'),
   lorryVehicleSection: document.getElementById('lorryVehicleSection'),
+  zoneMatchBanner: document.getElementById('zoneMatchBanner'),
+  zoneMatchBadge: document.getElementById('zoneMatchBadge'),
+  zoneMatchTitle: document.getElementById('zoneMatchTitle'),
+  zoneMatchSub: document.getElementById('zoneMatchSub'),
+  zoneModeToggleWrap: document.getElementById('zoneModeToggleWrap'),
+  zoneModeBtns: document.querySelectorAll('[data-zone-mode]'),
+  coldRoomSection: document.getElementById('coldRoomSection'),
+  editColdRoomLink: document.getElementById('editColdRoomLink'),
+  coldRoomStorageToggle: document.getElementById('coldRoomStorageToggle'),
+  coldRoomStorageRateTag: document.getElementById('coldRoomStorageRateTag'),
+  coldRoomStorageNote: document.getElementById('coldRoomStorageNote'),
+  coldRoomStorageSteppers: document.getElementById('coldRoomStorageSteppers'),
+  coldRoomMinPalletsHint: document.getElementById('coldRoomMinPalletsHint'),
+  coldRoomMinDaysHint: document.getElementById('coldRoomMinDaysHint'),
+  crPalletsMinus: document.getElementById('crPalletsMinus'),
+  crPalletsPlus: document.getElementById('crPalletsPlus'),
+  crPalletsVal: document.getElementById('crPalletsVal'),
+  crDaysMinus: document.getElementById('crDaysMinus'),
+  crDaysPlus: document.getElementById('crDaysPlus'),
+  crDaysVal: document.getElementById('crDaysVal'),
+  clearColdRoomQtyBtn: document.getElementById('clearColdRoomQtyBtn'),
+  coldRoomItemsList: document.getElementById('coldRoomItemsList'),
+  additionalServicesSection: document.getElementById('additionalServicesSection'),
+  fuelSurchargeWrap: document.getElementById('fuelSurchargeWrap'),
   containerProductSection: document.getElementById('containerProductSection'),
   lorrySpeedStrip: document.getElementById('lorrySpeedStrip'),
   lorryCargoBlock: document.getElementById('lorryCargoBlock'),
@@ -277,6 +323,17 @@ const dom = {
 
   // Rate Card Tab
   rateCardVehiclesBody: document.getElementById('rateCardVehiclesBody'),
+  rateCardColdRoomBody: document.getElementById('rateCardColdRoomBody'),
+  coldRoomRateCardSection: document.getElementById('coldRoomRateCardSection'),
+  addColdRoomItemBtn: document.getElementById('addColdRoomItemBtn'),
+  zoneOverrideForm: document.getElementById('zoneOverrideForm'),
+  zoneOvPostcode: document.getElementById('zoneOvPostcode'),
+  zoneOvCity: document.getElementById('zoneOvCity'),
+  zoneOvState: document.getElementById('zoneOvState'),
+  zoneOvP1: document.getElementById('zoneOvP1'),
+  zoneOvP3: document.getElementById('zoneOvP3'),
+  zoneOvP5: document.getElementById('zoneOvP5'),
+  zoneOverridesList: document.getElementById('zoneOverridesList'),
   rateCardContainersBody: document.getElementById('rateCardContainersBody'),
   containerRateCardSection: document.getElementById('containerRateCardSection'),
   addContainerBtn: document.getElementById('addContainerBtn'),
@@ -415,14 +472,34 @@ function ensureDropPoints(state) {
   return state.dropPoints;
 }
 
+function detectMatchedZone(state = calcState) {
+  const drops = ensureDropPoints(state);
+  const overrides = rateCard.zoneOverrides || [];
+  // Prefer final drop point first, then earlier drop points
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const loc = drops[i]?.location;
+    if (loc && loc.trim()) {
+      const hit = findZoneRate(loc, overrides);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 function buildCalculatorInput(state = calcState) {
   const drops = ensureDropPoints(state);
   const last = drops[drops.length - 1];
+  const zoneRate = state.calcMode === 'lorry' ? detectMatchedZone(state) : null;
+  const useZoneRate = Boolean(
+    zoneRate && !zoneRate.notCovered && state.pricingBasis !== 'distance'
+  );
   return {
     ...state,
     stops: drops.slice(0, -1),
     destination: last?.location || '',
     destinationKm: sanitizePositive(last?.legKm),
+    zoneRate,
+    useZoneRate,
   };
 }
 
@@ -430,6 +507,9 @@ function getActiveQuote(state = calcState) {
   const normalized = buildCalculatorInput(state);
   if (normalized.calcMode === 'container') {
     return calculateContainerQuote(normalized, rateCard);
+  }
+  if (normalized.calcMode === 'coldroom') {
+    return calculateColdRoomQuote(normalized, rateCard);
   }
   return calculateFreightQuote(normalized, rateCard);
 }
@@ -996,18 +1076,105 @@ function hasEnteredRoute(state = calcState) {
   );
 }
 
+function renderZoneMatchBanner(zoneRate) {
+  if (!dom.zoneMatchBanner) return;
+  if (!zoneRate) {
+    dom.zoneMatchBanner.classList.add('hidden');
+    return;
+  }
+
+  dom.zoneMatchBanner.classList.remove('hidden', 'not-covered', 'distance-override');
+
+  if (zoneRate.notCovered) {
+    dom.zoneMatchBanner.classList.add('not-covered');
+    dom.zoneMatchBadge.textContent = 'AREA NOT COVERED';
+    dom.zoneMatchTitle.textContent = `${zoneRate.city}, ${zoneRate.state} (${zoneRate.postcode})`;
+    dom.zoneMatchSub.textContent =
+      'Not covered by standard Shah Alam Cold Truck fixed zone rates. Using manual / distance estimate.';
+    dom.zoneModeToggleWrap.classList.add('hidden');
+    return;
+  }
+
+  dom.zoneModeToggleWrap.classList.remove('hidden');
+  const usingZone = calcState.pricingBasis !== 'distance';
+  if (!usingZone) {
+    dom.zoneMatchBanner.classList.add('distance-override');
+    dom.zoneMatchBadge.textContent = 'ZONE AVAILABLE · USING RM/KM';
+  } else {
+    dom.zoneMatchBadge.textContent = '✓ SHAH ALAM FIXED ZONE RATE';
+  }
+
+  dom.zoneMatchTitle.textContent = `${zoneRate.city}, ${zoneRate.state} (${zoneRate.postcode})`;
+  dom.zoneMatchSub.textContent = `1T RM ${Number(zoneRate.price1t).toLocaleString()} · 3T RM ${Number(zoneRate.price3t).toLocaleString()} · 5T RM ${Number(zoneRate.price5t).toLocaleString()} (Tanpa SST · Round-Trip)`;
+
+  dom.zoneModeBtns.forEach((b) => {
+    const mode = b.dataset.zoneMode;
+    b.classList.toggle('active', usingZone ? mode === 'zone' : mode === 'distance');
+  });
+}
+
+function renderColdRoomControls() {
+  const items =
+    Array.isArray(rateCard.coldRoomItems) && rateCard.coldRoomItems.length > 0
+      ? rateCard.coldRoomItems
+      : DEFAULT_COLD_ROOM_ITEMS;
+  const storageItem = items.find((i) => i.isStorage) || items[0];
+  const minQty = Math.max(1, Math.floor(sanitizePositive(storageItem?.minQty ?? 5)));
+  const minDays = Math.max(1, Math.floor(sanitizePositive(storageItem?.minDays ?? 14)));
+
+  if (calcState.coldRoomPallets < minQty) calcState.coldRoomPallets = minQty;
+  if (calcState.coldRoomDays < minDays) calcState.coldRoomDays = minDays;
+
+  dom.coldRoomStorageToggle.checked = calcState.coldRoomStorageEnabled !== false;
+  dom.coldRoomStorageRateTag.textContent = formatRM(storageItem?.price ?? 8);
+  dom.coldRoomStorageNote.textContent =
+    storageItem?.note ||
+    `Min ${minQty} Pallets, min ${minDays} days · Pallet: 1.2m × 1.0m × 1.5m (Max 1,000 kg)`;
+  dom.coldRoomMinPalletsHint.textContent = `Min ${minQty} pallets`;
+  dom.coldRoomMinDaysHint.textContent = `Min ${minDays} days`;
+  dom.crPalletsVal.textContent = String(calcState.coldRoomPallets);
+  dom.crDaysVal.textContent = `${calcState.coldRoomDays} d`;
+  dom.coldRoomStorageSteppers.classList.toggle('hidden', calcState.coldRoomStorageEnabled === false);
+
+  const otherItems = items.filter((i) => !i.isStorage);
+  dom.coldRoomItemsList.innerHTML = otherItems
+    .map((item) => {
+      const qty = sanitizePositive(calcState.coldRoomQuantities?.[item.id] ?? 0);
+      return `
+        <div class="service-row coldroom-item-row ${qty > 0 ? 'active-qty' : ''}">
+          <div class="service-info">
+            <span class="service-title">${escapeHtml(item.name)}</span>
+            <span class="service-sub">${formatRM(item.price)} / ${escapeHtml(item.unit || 'unit')}${item.note ? ` · ${escapeHtml(item.note)}` : ''}</span>
+          </div>
+          <div class="stepper-controls">
+            <button type="button" class="stepper-btn" data-cr-step="${escapeHtml(item.id)}" data-delta="-1" aria-label="Decrease ${escapeHtml(item.name)}">−</button>
+            <span class="stepper-val tabular">${qty}</span>
+            <button type="button" class="stepper-btn" data-cr-step="${escapeHtml(item.id)}" data-delta="1" aria-label="Increase ${escapeHtml(item.name)}">+</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
 function renderVehicles() {
   if (!rateCard.vehicles.some((v) => v.id === calcState.vehicleId)) {
     calcState.vehicleId = rateCard.vehicles[0]?.id || '';
   }
 
   const routeActive = hasEnteredRoute(calcState);
+  const matchedZone = detectMatchedZone(calcState);
+  renderZoneMatchBanner(matchedZone);
+  const usingZone = Boolean(
+    matchedZone && !matchedZone.notCovered && calcState.pricingBasis !== 'distance'
+  );
 
   dom.vehicleGrid.innerHTML = rateCard.vehicles
     .map((v) => {
       const isActive = v.id === calcState.vehicleId;
+      const zPrice = usingZone ? getZonePriceForVehicle(matchedZone, v.id) : null;
       let priceLabel = `From RM ${Number(v.baseRate).toFixed(0)}`;
-      if (routeActive) {
+      if (routeActive || zPrice !== null) {
         const previewQuote = calculateFreightQuote(
           buildCalculatorInput({
             ...calcState,
@@ -1018,6 +1185,11 @@ function renderVehicles() {
         );
         priceLabel = formatRM(previewQuote.amounts.grandTotal);
       }
+      const bottomLineHtml =
+        zPrice !== null
+          ? `<span style="color:var(--emerald);font-weight:700;">Zone RM ${Number(zPrice).toLocaleString()}</span><span>Tanpa SST</span>`
+          : `<span>Base RM ${Number(v.baseRate).toFixed(0)}</span><span>RM ${Number(v.perKmRate).toFixed(2)}/km</span>`;
+
       return `
         <button
           type="button"
@@ -1032,10 +1204,7 @@ function renderVehicles() {
           </div>
           <div class="lorry-name">${escapeHtml(v.name)}</div>
           <div class="lorry-spec">Max ${(v.maxWeightKg / 1000).toFixed(0)}T (${v.maxWeightKg.toLocaleString()} kg) · ${v.maxPallets} pallets</div>
-          <div class="lorry-rate-line">
-            <span>Base RM ${Number(v.baseRate).toFixed(0)}</span>
-            <span>RM ${Number(v.perKmRate).toFixed(2)}/km</span>
-          </div>
+          <div class="lorry-rate-line">${bottomLineHtml}</div>
         </button>
       `;
     })
@@ -1153,19 +1322,28 @@ function renderCustomItemsEditor() {
 
 function recalculateAndRender() {
   const isContainerMode = calcState.calcMode === 'container';
+  const isColdRoomMode = calcState.calcMode === 'coldroom';
+  const isLorryMode = !isContainerMode && !isColdRoomMode;
 
-  dom.lorryVehicleSection.classList.toggle('hidden', isContainerMode);
+  dom.routeSection.classList.toggle('hidden', isColdRoomMode);
+  dom.routeMapPanel?.classList.toggle('hidden', isColdRoomMode);
+  dom.lorryVehicleSection.classList.toggle('hidden', !isLorryMode);
+  dom.coldRoomSection.classList.toggle('hidden', !isColdRoomMode);
   dom.containerProductSection.classList.toggle('hidden', !isContainerMode);
-  dom.lorrySpeedStrip.classList.toggle('hidden', isContainerMode);
-  dom.lorryCargoBlock.classList.toggle('hidden', isContainerMode);
-  dom.cargoSectionLabel.textContent = isContainerMode
-    ? 'TAX, DISCOUNT & CLIENT INFO'
-    : 'CARGO LOAD, TOLLS & CLIENT INFO';
+  dom.additionalServicesSection.classList.toggle('hidden', isColdRoomMode);
+  dom.lorrySpeedStrip.classList.toggle('hidden', !isLorryMode);
+  dom.lorryCargoBlock.classList.toggle('hidden', !isLorryMode);
+  dom.fuelSurchargeWrap?.classList.toggle('hidden', !isLorryMode);
+  dom.cargoSectionLabel.textContent = isLorryMode
+    ? 'CARGO LOAD, TOLLS & CLIENT INFO'
+    : 'TAX, DISCOUNT & CLIENT INFO';
 
   const quote = getActiveQuote(calcState);
   lastComputedQuote = quote;
 
-  if (isContainerMode) {
+  if (isColdRoomMode) {
+    renderColdRoomControls();
+  } else if (isContainerMode) {
     renderContainers();
   } else {
     renderVehicles();
@@ -1206,17 +1384,20 @@ function recalculateAndRender() {
     }
   }
 
-  renderCalculatorServices();
+  if (!isColdRoomMode) {
+    renderCalculatorServices();
+  }
 
   const drops = ensureDropPoints(calcState);
   const routeActive = hasEnteredRoute(calcState);
-  const showEmptyLorryQuote = !isContainerMode && !routeActive && !calcState.customPriceEnabled;
+  const showEmptyLorryQuote =
+    isLorryMode && !routeActive && !quote.isZonePricingActive && !calcState.customPriceEnabled;
 
   if (showEmptyLorryQuote) {
     dom.grandTotalDisplay.textContent = 'RM 0.00';
     dom.grandTotalFooter.textContent = 'RM 0.00';
     dom.subtotalDisplay.textContent = 'RM 0.00';
-    dom.footerMetaLine.textContent = `Enter pick-up & drop-off · ${quote.vehicle.name}`;
+    dom.footerMetaLine.textContent = `Enter pick-up & drop-off or poskod · ${quote.vehicle.name}`;
     dom.quoteRoutePreview.textContent = 'Enter pick-up & drop-off';
     dom.dropsCounterLabel.textContent = `${drops.length} drop point${drops.length > 1 ? 's' : ''} · 0 km`;
     dom.metricDistance.textContent = '0 km';
@@ -1228,15 +1409,14 @@ function recalculateAndRender() {
         : quote.tripType === 'round-empty'
         ? 'Round-Trip · Empty'
         : 'One-Way';
-    dom.breakdownSubtitle.textContent = `${quote.vehicle.name} · Base ${formatRM(quote.vehicle.baseRate)} + RM ${Number(quote.vehicle.perKmRate).toFixed(2)}/km`;
-    dom.quoteBreakdownList.innerHTML = `<div class="empty-services-note" style="grid-column:1/-1;">Enter your pick-up and drop-off locations on the left to calculate the exact price.</div>`;
+    dom.breakdownSubtitle.textContent = `${quote.vehicle.name} · Type a Malaysian Poskod/Bandar for fixed Shah Alam zone rate, or any address for RM/km`;
+    dom.quoteBreakdownList.innerHTML = `<div class="empty-services-note" style="grid-column:1/-1;">Enter a Malaysian postcode (e.g. 81930), bandar (e.g. Batu Pahat), or any pick-up &amp; drop-off address on the left.</div>`;
     dom.sstRow.classList.add('hidden');
     dom.customOverrideRow.classList.add('hidden');
     dom.grandTotalLabel.textContent = 'Grand Total (MYR)';
     dom.customPriceInputWrap.classList.toggle('active', Boolean(calcState.customPriceEnabled));
     dom.customPriceOverrideInput.disabled = !calcState.customPriceEnabled;
     updateInteractiveMap({ ...quote, totalTripKm: 0 });
-    renderPriceListTab();
     return;
   }
 
@@ -1250,14 +1430,25 @@ function recalculateAndRender() {
       ? `${drops.length} drop points (+${extraDrops} extra) · ${quote.oneWayDistanceKm.toLocaleString()} km`
       : `1 drop point · ${quote.oneWayDistanceKm.toLocaleString()} km`;
 
-  const pickupLabel = calcState.pickup.trim() || 'Pick-up';
+  const pickupLabel = calcState.pickup.trim() || (quote.isZonePricingActive ? 'Shah Alam' : 'Pick-up');
   const routeNames = [pickupLabel, ...drops.map((d, i) => d.location.trim() || `Drop ${i + 1}`)];
   dom.quoteRoutePreview.textContent =
     routeNames.length <= 3
       ? routeNames.join(' → ')
       : `${routeNames[0]} → ${routeNames[1]} → +${routeNames.length - 3} more → ${routeNames[routeNames.length - 1]}`;
 
-  if (isContainerMode) {
+  if (isColdRoomMode) {
+    dom.footerMetaLine.textContent = quote.storageEnabled
+      ? `Cold Room · ${quote.pallets} pallets × ${quote.days} days (${quote.activeItemCount} item${quote.activeItemCount === 1 ? '' : 's'})`
+      : `Cold Room Handling · ${quote.activeItemCount} item${quote.activeItemCount === 1 ? '' : 's'}`;
+    dom.breakdownSubtitle.textContent = quote.storageEnabled
+      ? `Frozen Storage (${quote.pallets} pallets × ${quote.days} days) + Warehouse Handling`
+      : `Cold Room Warehouse Handling & Value-Added Services`;
+    dom.metricDistance.textContent = quote.storageEnabled ? `${quote.pallets} pallets` : `${quote.activeItemCount} items`;
+    dom.metricPerKm.textContent = quote.storageEnabled ? `${quote.days} days` : '—';
+    dom.metricPerPallet.textContent =
+      quote.pallets > 0 ? `${formatRM(quote.metrics.effectivePerPallet)}` : '—';
+  } else if (isContainerMode) {
     dom.footerMetaLine.textContent = `${quote.container.name} × ${quote.qty} · ${quote.dealType === 'purchase' ? 'Purchase' : `${quote.months} mos Rental`}`;
     dom.quoteTripBadge.textContent =
       quote.dealType === 'purchase' ? 'Container Purchase' : `Rental · ${quote.months} mos`;
@@ -1272,47 +1463,58 @@ function recalculateAndRender() {
       manpowerQty > 0
         ? ` · ${manpowerQty} helper${manpowerQty > 1 ? 's' : ''}`
         : '';
-    dom.footerMetaLine.textContent = `${quote.totalTripKm.toLocaleString()} km · ${quote.vehicle.name}${manpowerTag}`;
 
-    dom.quoteTripBadge.textContent =
-      quote.tripType === 'round-loaded'
-        ? 'Round-Trip · Backload'
-        : quote.tripType === 'round-empty'
-        ? 'Round-Trip · Empty'
-        : 'One-Way';
+    if (quote.isZonePricingActive && quote.zoneRate) {
+      dom.footerMetaLine.textContent = `Zone ${quote.zoneRate.postcode} (${quote.zoneRate.city}) · ${quote.vehicle.name}${manpowerTag}`;
+      dom.quoteTripBadge.textContent = `Shah Alam Zone · ${quote.zoneRate.postcode}`;
+      dom.breakdownSubtitle.textContent = `${quote.vehicle.name} · Official Shah Alam Fixed Zone Rate (${quote.zoneRate.city}, ${quote.zoneRate.state})`;
+    } else {
+      dom.footerMetaLine.textContent = `${quote.totalTripKm.toLocaleString()} km · ${quote.vehicle.name}${manpowerTag}`;
+      dom.quoteTripBadge.textContent =
+        quote.tripType === 'round-loaded'
+          ? 'Round-Trip · Backload'
+          : quote.tripType === 'round-empty'
+          ? 'Round-Trip · Empty'
+          : 'One-Way';
+      dom.breakdownSubtitle.textContent = `${quote.vehicle.name} · Base ${formatRM(quote.vehicle.baseRate)} + RM ${Number(quote.vehicle.perKmRate).toFixed(2)}/km`;
+    }
 
-    dom.breakdownSubtitle.textContent = `${quote.vehicle.name} · Base ${formatRM(quote.vehicle.baseRate)} + RM ${Number(quote.vehicle.perKmRate).toFixed(2)}/km`;
-
-    dom.metricDistance.textContent = `${quote.totalTripKm.toLocaleString()} km`;
+    dom.metricDistance.textContent = quote.totalTripKm > 0 ? `${quote.totalTripKm.toLocaleString()} km` : (quote.isZonePricingActive ? 'Zone' : '0 km');
     dom.metricPerKm.textContent =
-      quote.totalTripKm > 0 ? `${formatRM(quote.metrics.effectivePerKm)}` : '—';
+      quote.totalTripKm > 0 ? `${formatRM(quote.metrics.effectivePerKm)}` : (quote.isZonePricingActive ? 'Fixed' : '—');
     dom.metricPerPallet.textContent =
       quote.pallets > 0 ? `${formatRM(quote.metrics.effectivePerPallet)}` : '—';
   }
 
-  dom.quoteBreakdownList.innerHTML = quote.lineItems
-    .map((item) => {
-      const classes = ['breakdown-item'];
-      if (item.isDiscount) classes.push('is-discount');
-      if (item.isWarning) classes.push('is-warning');
-      const amtText =
-        item.amount < 0 ? `-${formatRM(Math.abs(item.amount))}` : formatRM(item.amount);
-      return `
-        <div class="${classes.join(' ')}">
-          <div class="breakdown-left">
-            <span class="breakdown-label">${escapeHtml(item.label)}</span>
-            <span class="breakdown-detail">${escapeHtml(item.detail)}</span>
-            ${item.badge ? `<span class="breakdown-badge">${escapeHtml(item.badge)}</span>` : ''}
+  if (quote.lineItems.length === 0) {
+    dom.quoteBreakdownList.innerHTML = `<div class="empty-services-note" style="grid-column:1/-1;">Enable Frozen Storage or select warehouse handling quantities on the left to calculate.</div>`;
+  } else {
+    dom.quoteBreakdownList.innerHTML = quote.lineItems
+      .map((item) => {
+        const classes = ['breakdown-item'];
+        if (item.isDiscount) classes.push('is-discount');
+        if (item.isWarning) classes.push('is-warning');
+        const amtText =
+          item.amount < 0 ? `-${formatRM(Math.abs(item.amount))}` : formatRM(item.amount);
+        return `
+          <div class="${classes.join(' ')}">
+            <div class="breakdown-left">
+              <span class="breakdown-label">${escapeHtml(item.label)}</span>
+              <span class="breakdown-detail">${escapeHtml(item.detail)}</span>
+              ${item.badge ? `<span class="breakdown-badge">${escapeHtml(item.badge)}</span>` : ''}
+            </div>
+            <span class="breakdown-amount tabular">${amtText}</span>
           </div>
-          <span class="breakdown-amount tabular">${amtText}</span>
-        </div>
-      `;
-    })
-    .join('');
+        `;
+      })
+      .join('');
+  }
 
   if (calcState.includeSst && quote.amounts.sstAmount > 0) {
     dom.sstRow.classList.remove('hidden');
-    dom.sstRowLabel.textContent = `SST (${quote.amounts.sstPercent}% on freight)`;
+    dom.sstRowLabel.textContent = isColdRoomMode
+      ? `SST (${quote.amounts.sstPercent}%)`
+      : `SST (${quote.amounts.sstPercent}% on freight)`;
     dom.sstDisplay.textContent = formatRM(quote.amounts.sstAmount);
   } else {
     dom.sstRow.classList.add('hidden');
@@ -1331,18 +1533,144 @@ function recalculateAndRender() {
   dom.customPriceInputWrap.classList.toggle('active', Boolean(calcState.customPriceEnabled));
   dom.customPriceOverrideInput.disabled = !calcState.customPriceEnabled;
 
-  updateInteractiveMap(quote);
-  renderPriceListTab();
+  if (!isColdRoomMode) {
+    updateInteractiveMap(quote);
+  }
 }
 
 // ==================== UNIFIED PRICE LIST TAB (LINKED TO WHOLE APP) ====================
+function formatTanpaSstCompact(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
+  const n = Number(val);
+  return `RM${n.toLocaleString('en-MY', {
+    minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatDenganSst(val, sstPct = 6) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
+  const withTax = Number(val) * (1 + sanitizePositive(sstPct) / 100);
+  return `RM${withTax.toLocaleString('en-MY', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function getFilteredZoneRows() {
+  const allRows = getAllZoneRateRows(rateCard.zoneOverrides || []);
+  const q = zoneSearchQuery.trim().toLowerCase();
+  const state = zoneStateFilter;
+  return allRows.filter((row) => {
+    if (state !== 'ALL' && row.state !== state) return false;
+    if (!q) return true;
+    return (
+      row.city.toLowerCase().includes(q) ||
+      row.state.toLowerCase().includes(q) ||
+      row.postcode.includes(q)
+    );
+  });
+}
+
+function renderZoneRateTableContent() {
+  const tbody = document.getElementById('zoneRateTableBody');
+  const paginationEl = document.getElementById('zonePaginationBar');
+  if (!tbody || !paginationEl) return;
+
+  const sstPct = sanitizePositive(rateCard.rules?.sstPercent ?? 6);
+  const filtered = getFilteredZoneRows();
+  const visible = filtered.slice(0, zoneRowLimit);
+  const priceKey =
+    zoneSelectedTonne === '5ton'
+      ? 'price5t'
+      : zoneSelectedTonne === '3ton'
+      ? 'price3t'
+      : 'price1t';
+
+  if (visible.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align:center;color:var(--ink-muted);padding:24px;">
+          Tiada rekod dijumpai untuk "<strong>${escapeHtml(zoneSearchQuery)}</strong>". Cuba cari bandar, negeri atau poskod 5-digit lain.
+        </td>
+      </tr>
+    `;
+  } else {
+    tbody.innerHTML = visible
+      .map((row) => {
+        const price = row[priceKey];
+        const isNotCovered = row.notCovered || price === null;
+        return `
+          <tr>
+            <td>
+              <strong>${escapeHtml(row.city)}</strong>
+              ${row.isOverride ? '<span class="zone-override-pill">Custom</span>' : ''}
+            </td>
+            <td>${escapeHtml(row.state)}</td>
+            <td class="tabular">${escapeHtml(row.postcode)}</td>
+            <td class="num">
+              ${
+                isNotCovered
+                  ? '<span class="not-covered-pill">Not Covered</span>'
+                  : escapeHtml(formatTanpaSstCompact(price))
+              }
+            </td>
+            <td class="num">
+              ${
+                isNotCovered
+                  ? '—'
+                  : `<strong>${escapeHtml(formatDenganSst(price, sstPct))}</strong>`
+              }
+            </td>
+            <td style="text-align:right;">
+              ${
+                isNotCovered
+                  ? ''
+                  : `<button type="button" class="pl-quote-btn" data-quick-quote="zone" data-zone-city="${escapeHtml(row.city)}" data-zone-state="${escapeHtml(row.state)}" data-zone-postcode="${escapeHtml(row.postcode)}" data-zone-tonne="${escapeHtml(zoneSelectedTonne)}">Quote →</button>`
+              }
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  const remaining = filtered.length - visible.length;
+  paginationEl.innerHTML = `
+    <span>Showing <strong>${visible.length.toLocaleString()}</strong> of <strong>${filtered.length.toLocaleString()}</strong> postcodes</span>
+    <div style="display:flex;gap:8px;">
+      ${
+        remaining > 0
+          ? `<button type="button" class="btn-ghost-sm" id="zoneLoadMoreBtn">Load +100 more</button>
+             <button type="button" class="btn-ghost-sm" id="zoneShowAllBtn">Show all (${filtered.length.toLocaleString()})</button>`
+          : ''
+      }
+    </div>
+  `;
+}
+
 function buildPriceListWhatsAppText() {
   const co = rateCard.company;
   const cRules = rateCard.containerRules || {};
   const minMos = cRules.minRentalMonths ?? 6;
   const billingSuffix = cRules.rentalBillingMode === 'per-term' ? `/ ${minMos} mos` : '/ month';
+  const sstPct = sanitizePositive(rateCard.rules?.sstPercent ?? 6);
+  const coldRoomItems =
+    Array.isArray(rateCard.coldRoomItems) && rateCard.coldRoomItems.length > 0
+      ? rateCard.coldRoomItems
+      : DEFAULT_COLD_ROOM_ITEMS;
+
   const lines = [
     `*${co.name || 'ColdTruck Express'} — Official Price List (MYR)*`,
+    '',
+    `*Cold Truck Fixed Zone Rates (Shah Alam ↔ Peninsular Malaysia)*`,
+    `• 1 Tonne, 3 Tonne & 5 Tonne covering 2,200+ postcodes`,
+    `• Check live postcode rates at: ${PUBLIC_APP_URL}`,
+    '',
+    `*Cold Room Rental & Handling (Tanpa SST / +${sstPct}% SST)*`,
+    ...coldRoomItems.map(
+      (item) => `• ${item.name}: ${formatRM(item.price)} / ${item.unit}`
+    ),
     '',
     `*Container Rental (Minimum ${minMos} months)*`,
     ...(rateCard.containers || []).map(
@@ -1356,22 +1684,10 @@ function buildPriceListWhatsAppText() {
       (c) => `• ${c.name}: ${formatRM(c.purchasePrice)}`
     ),
     '',
-    `*Lorry Delivery Rates (MYR / km)*`,
+    `*Lorry Delivery Distance Rates (MYR / km)*`,
     ...(rateCard.vehicles || []).map(
       (v) => `• ${v.name}: Base ${formatRM(v.baseRate)} (incl. ${v.includedKm} km) + ${formatRM(v.perKmRate)}/km`
     ),
-    '',
-    `*Manpower, Extra Drop & Add-Ons*`,
-    `• Extra Drop Point: ${formatRM(rateCard.rules.extraStopFee)} / drop`,
-    ...(rateCard.services || []).map((s) => {
-      const rate =
-        s.chargeType === 'percent'
-          ? `+${s.rate}%`
-          : s.chargeType === 'stepper'
-          ? `${formatRM(s.rate)} / ${s.unit || 'unit'}`
-          : formatRM(s.rate);
-      return `• ${s.name}: ${rate}`;
-    }),
   ];
   if (co.phone) {
     lines.push('', `Contact / WhatsApp: ${co.phone}`);
@@ -1384,228 +1700,368 @@ function renderPriceListTab() {
   const cRules = rateCard.containerRules || {};
   const minMos = cRules.minRentalMonths ?? 6;
   const billingTag = cRules.rentalBillingMode === 'per-term' ? `per ${minMos}-mo term` : 'per month';
+  const sstPct = sanitizePositive(rateCard.rules?.sstPercent ?? 6);
   const containers = rateCard.containers || [];
   const vehicles = rateCard.vehicles || [];
   const services = rateCard.services || [];
+  const coldRoomItems =
+    Array.isArray(rateCard.coldRoomItems) && rateCard.coldRoomItems.length > 0
+      ? rateCard.coldRoomItems
+      : DEFAULT_COLD_ROOM_ITEMS;
+  const allZoneRows = getAllZoneRateRows(rateCard.zoneOverrides || []);
+  const allStates = getZoneStates(rateCard.zoneOverrides || []);
 
-  dom.priceListCompanyTitle.textContent = `${co.name || 'ColdTruck Express'} — Product & Transport Price List`;
+  dom.priceListCompanyTitle.textContent = `${co.name || 'ColdTruck Express'} — Official Price List (MYR)`;
 
-  dom.priceListContent.innerHTML = `
-    <div class="pricelist-grid-2">
-      <!-- Container Rental -->
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2>Container Rental</h2>
-            <p class="card-desc">Minimum ${minMos} months · Delivery &amp; Pickup available across Malaysia</p>
-          </div>
-        </div>
-        <table class="pl-table">
-          <thead>
-            <tr>
-              <th>Item</th>
-              <th>Price (MYR)</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            ${containers
-              .map(
-                (c) => `
-              <tr>
-                <td>
-                  <strong>${escapeHtml(c.name)}</strong>
-                  <span class="pl-sub">${escapeHtml(c.dimensions || '')}</span>
-                </td>
-                <td class="pl-price">
-                  ${formatRM(c.rentalPrice)}
-                  <span class="pl-sub">${escapeHtml(billingTag)} · min ${minMos} mos</span>
-                </td>
-                <td style="text-align:right;">
-                  <button type="button" class="pl-quote-btn" data-quick-quote="container-rental" data-item-id="${escapeHtml(c.id)}">Quote →</button>
-                </td>
-              </tr>
-            `
-              )
-              .join('')}
-            <tr class="pl-highlight-row">
-              <td>
-                <strong>Transport (Klang Valley)</strong>
-                <span class="pl-sub">Delivery and Pickup · Outstation +${formatRM(cRules.outstationPerKmRate ?? 8.5)}/km beyond ${cRules.kvIncludedKm ?? 50} km</span>
-              </td>
-              <td class="pl-price">${formatRM(containers[0]?.kvTransportFee ?? cRules.kvTransportFee ?? 5000)}</td>
-              <td></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Container Purchase -->
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2>Container Purchase</h2>
-            <p class="card-desc">Outright purchase prices · Klang Valley or Outstation delivery</p>
-          </div>
-        </div>
-        <table class="pl-table">
-          <thead>
-            <tr>
-              <th>Item</th>
-              <th>Purchase Price (MYR)</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            ${containers
-              .map(
-                (c) => `
-              <tr>
-                <td>
-                  <strong>${escapeHtml(c.name)}</strong>
-                  <span class="pl-sub">${escapeHtml(c.dimensions || '')}</span>
-                </td>
-                <td class="pl-price">${formatRM(c.purchasePrice)}</td>
-                <td style="text-align:right;">
-                  <button type="button" class="pl-quote-btn" data-quick-quote="container-purchase" data-item-id="${escapeHtml(c.id)}">Quote →</button>
-                </td>
-              </tr>
-            `
-              )
-              .join('')}
-            <tr class="pl-highlight-row">
-              <td>
-                <strong>Delivery &amp; Placement (Klang Valley)</strong>
-                <span class="pl-sub">Self-collect option also available (RM 0)</span>
-              </td>
-              <td class="pl-price">${formatRM(containers[0]?.kvTransportFee ?? cRules.kvTransportFee ?? 5000)}</td>
-              <td></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- Lorry Delivery Rates -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2>Lorry Delivery Rates (Distance-Based)</h2>
-          <p class="card-desc">Base fare includes free distance allowance; extra km billed per km.</p>
-        </div>
-      </div>
-      <div class="table-scroll">
-        <table class="pl-table">
-          <thead>
-            <tr>
-              <th>Lorry Size</th>
-              <th>Capacity</th>
-              <th>Base Fare</th>
-              <th>Price / km</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            ${vehicles
-              .map(
-                (v) => `
-              <tr>
-                <td>
-                  <strong>${escapeHtml(v.name)}</strong>
-                  <span class="pl-sub">${escapeHtml(v.subtitle || '')}</span>
-                </td>
-                <td>${(v.maxWeightKg / 1000).toFixed(0)}T (${v.maxWeightKg.toLocaleString()} kg) · ${v.maxPallets} pallets</td>
-                <td class="pl-price">
-                  ${formatRM(v.baseRate)}
-                  <span class="pl-sub">Includes first ${v.includedKm} km</span>
-                </td>
-                <td class="pl-price">${formatRM(v.perKmRate)} / km</td>
-                <td style="text-align:right;">
-                  <button type="button" class="pl-quote-btn" data-quick-quote="lorry" data-item-id="${escapeHtml(v.id)}">Quote →</button>
-                </td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- Manpower, Extra Drops & Add-On Services -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2>Manpower, Multi-Drop &amp; Additional Services</h2>
-          <p class="card-desc">Live add-on pricing linked with the Calculator and Rate Card.</p>
-        </div>
-      </div>
-      <div class="pl-addons-grid">
-        <div class="pl-addon-card">
-          <div>
-            <strong>Extra Drop Point</strong>
-            <small>Multi-drop delivery (Grab-style)</small>
-          </div>
-          <span class="pl-price">${formatRM(rateCard.rules.extraStopFee)}/drop</span>
-        </div>
-        ${services
-          .map((s) => {
-            const tag =
-              s.chargeType === 'percent'
-                ? `+${s.rate}%`
-                : s.chargeType === 'stepper'
-                ? `${formatRM(s.rate)}/${s.unit || 'unit'}`
-                : formatRM(s.rate);
-            return `
-              <div class="pl-addon-card">
-                <div>
-                  <strong>${escapeHtml(s.name)}</strong>
-                  <small>${escapeHtml(s.description || '')}</small>
-                </div>
-                <span class="pl-price">${escapeHtml(tag)}</span>
-              </div>
-            `;
-          })
-          .join('')}
-      </div>
-    </div>
-
-    <!-- Trip, Round-Trip, Speed & Tax Rules -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2>Trip, Round-Trip, Urgency &amp; Tax Rules</h2>
-          <p class="card-desc">All active surcharge &amp; discount rules linked to the Calculator.</p>
-        </div>
-      </div>
-      <div class="pl-addons-grid">
-        <div class="pl-addon-card">
-          <div><strong>Round-Trip (Return Empty)</strong><small>Return leg distance rate</small></div>
-          <span class="pl-price">${rateCard.rules.returnEmptyPercent}% of km fare</span>
-        </div>
-        <div class="pl-addon-card">
-          <div><strong>Round-Trip (Backload)</strong><small>Return leg with cargo</small></div>
-          <span class="pl-price">${rateCard.rules.returnLoadedPercent}% of km fare</span>
-        </div>
-        <div class="pl-addon-card">
-          <div><strong>Express / Same-Day</strong><small>Priority dispatch surcharge</small></div>
-          <span class="pl-price">+${rateCard.rules.expressSurchargePercent}%</span>
-        </div>
-        <div class="pl-addon-card">
-          <div><strong>Night Urgent</strong><small>After-hours direct dispatch</small></div>
-          <span class="pl-price">+${rateCard.rules.urgentNightSurchargePercent}%</span>
-        </div>
-        <div class="pl-addon-card">
-          <div><strong>Fuel Surcharge</strong><small>Optional transport fuel fee</small></div>
-          <span class="pl-price">+${rateCard.rules.fuelSurchargePercent}%</span>
-        </div>
-        <div class="pl-addon-card">
-          <div><strong>Service Tax / SST</strong><small>Applied on freight charges</small></div>
-          <span class="pl-price">${rateCard.rules.sstPercent}%</span>
-        </div>
-      </div>
+  const subTabsHtml = `
+    <div class="pl-subtabs" role="tablist" aria-label="Price list categories">
+      <button type="button" class="pl-subtab-btn ${priceListSubTab === 'coldtruck' ? 'active' : ''}" data-pl-subtab="coldtruck">
+        <span>🚛 Cold Truck (Poskod / Zone)</span>
+        <span class="pl-subtab-count">${allZoneRows.length.toLocaleString()}</span>
+      </button>
+      <button type="button" class="pl-subtab-btn ${priceListSubTab === 'coldroom' ? 'active' : ''}" data-pl-subtab="coldroom">
+        <span>❄️ Cold Room Rental</span>
+        <span class="pl-subtab-count">${coldRoomItems.length}</span>
+      </button>
+      <button type="button" class="pl-subtab-btn ${priceListSubTab === 'container' ? 'active' : ''}" data-pl-subtab="container">
+        <span>📦 Container Rental &amp; Purchase</span>
+        <span class="pl-subtab-count">${containers.length}</span>
+      </button>
+      <button type="button" class="pl-subtab-btn ${priceListSubTab === 'distance' ? 'active' : ''}" data-pl-subtab="distance">
+        <span>📏 Distance (RM/km) &amp; Add-Ons</span>
+      </button>
     </div>
   `;
+
+  let bodyHtml = '';
+
+  if (priceListSubTab === 'coldtruck') {
+    bodyHtml = `
+      <div class="card">
+        <div class="zone-toolbar">
+          <div class="zone-tonne-tabs" role="tablist" aria-label="Lorry tonnage">
+            <button type="button" class="zone-tonne-tab ${zoneSelectedTonne === '1ton' ? 'active' : ''}" data-zone-tonne-tab="1ton">1 tonne</button>
+            <button type="button" class="zone-tonne-tab ${zoneSelectedTonne === '3ton' ? 'active' : ''}" data-zone-tonne-tab="3ton">3 tonne</button>
+            <button type="button" class="zone-tonne-tab ${zoneSelectedTonne === '5ton' ? 'active' : ''}" data-zone-tonne-tab="5ton">5 tonne</button>
+          </div>
+          <div class="zone-filters-row">
+            <select id="zoneStateFilterSelect" class="zone-state-select" aria-label="Filter by Negeri">
+              <option value="ALL" ${zoneStateFilter === 'ALL' ? 'selected' : ''}>Semua Negeri (${allStates.length})</option>
+              ${allStates
+                .map(
+                  (st) =>
+                    `<option value="${escapeHtml(st)}" ${zoneStateFilter === st ? 'selected' : ''}>${escapeHtml(st)}</option>`
+                )
+                .join('')}
+            </select>
+            <input
+              type="search"
+              id="zoneSearchInput"
+              class="zone-search-input"
+              value="${escapeHtml(zoneSearchQuery)}"
+              placeholder="Cari Bandar, Negeri atau Poskod (cth: 81930, Batu Pahat)…"
+              aria-label="Search Bandar, Negeri, or Poskod"
+            />
+          </div>
+        </div>
+
+        <div class="zone-origin-banner">
+          <span>📍 <strong>Shah Alam Round-Trip Rates:</strong> All prices are calculated from Shah Alam to destination and back to Shah Alam.</span>
+          <span>SST ${sstPct}% auto-calculated · Click <strong>Quote →</strong> to calculate with add-ons</span>
+        </div>
+
+        <div class="table-scroll">
+          <table class="zone-table">
+            <thead>
+              <tr>
+                <th>Bandar</th>
+                <th>Negeri</th>
+                <th>Poskod</th>
+                <th class="num">Tanpa SST</th>
+                <th class="num">Dengan SST ${sstPct}%</th>
+                <th class="num"></th>
+              </tr>
+            </thead>
+            <tbody id="zoneRateTableBody"></tbody>
+          </table>
+        </div>
+
+        <div id="zonePaginationBar" class="zone-pagination-bar"></div>
+      </div>
+    `;
+  } else if (priceListSubTab === 'coldroom') {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>❄️ Cold Room Rental &amp; Warehouse Handling Rates</h2>
+            <p class="card-desc">Frozen storage (Min 5 Pallets, min 14 days · Pallet size 1.2m × 1.0m × 1.5m, Max 1,000 kg) &amp; full cold-room handling services.</p>
+          </div>
+          <button type="button" class="btn-lala-primary sm" data-quick-quote="coldroom">Quote Cold Room →</button>
+        </div>
+
+        <div class="table-scroll">
+          <table class="zone-table">
+            <thead>
+              <tr>
+                <th style="width:44px;">#</th>
+                <th>Item / Service</th>
+                <th>Unit</th>
+                <th class="num">Tanpa SST</th>
+                <th class="num">Dengan SST ${sstPct}%</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${coldRoomItems
+                .map(
+                  (item, idx) => `
+                <tr>
+                  <td class="tabular" style="color:var(--ink-muted);">${idx + 1}</td>
+                  <td>
+                    <strong>${escapeHtml(item.name)}</strong>
+                    ${item.note ? `<span class="pl-sub">${escapeHtml(item.note)}</span>` : ''}
+                  </td>
+                  <td>${escapeHtml(item.unit)}</td>
+                  <td class="num">${formatRM(item.price)}</td>
+                  <td class="num"><strong>${formatDenganSst(item.price, sstPct)}</strong></td>
+                </tr>
+              `
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } else if (priceListSubTab === 'container') {
+    bodyHtml = `
+      <div class="pricelist-grid-2">
+        <!-- Container Rental -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Container Rental</h2>
+              <p class="card-desc">Minimum ${minMos} months · Delivery &amp; Pickup available across Malaysia</p>
+            </div>
+          </div>
+          <table class="pl-table">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Price (MYR)</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${containers
+                .map(
+                  (c) => `
+                <tr>
+                  <td>
+                    <strong>${escapeHtml(c.name)}</strong>
+                    <span class="pl-sub">${escapeHtml(c.dimensions || '')}</span>
+                  </td>
+                  <td class="pl-price">
+                    ${formatRM(c.rentalPrice)}
+                    <span class="pl-sub">${escapeHtml(billingTag)} · min ${minMos} mos · +SST: ${formatDenganSst(c.rentalPrice, sstPct)}</span>
+                  </td>
+                  <td style="text-align:right;">
+                    <button type="button" class="pl-quote-btn" data-quick-quote="container-rental" data-item-id="${escapeHtml(c.id)}">Quote →</button>
+                  </td>
+                </tr>
+              `
+                )
+                .join('')}
+              <tr class="pl-highlight-row">
+                <td>
+                  <strong>Transport (Klang Valley)</strong>
+                  <span class="pl-sub">Delivery and Pickup · Outstation +${formatRM(cRules.outstationPerKmRate ?? 8.5)}/km beyond ${cRules.kvIncludedKm ?? 50} km</span>
+                </td>
+                <td class="pl-price">${formatRM(containers[0]?.kvTransportFee ?? cRules.kvTransportFee ?? 5000)}</td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Container Purchase -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Container Purchase</h2>
+              <p class="card-desc">Outright purchase prices · Klang Valley or Outstation delivery</p>
+            </div>
+          </div>
+          <table class="pl-table">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Purchase Price (MYR)</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${containers
+                .map(
+                  (c) => `
+                <tr>
+                  <td>
+                    <strong>${escapeHtml(c.name)}</strong>
+                    <span class="pl-sub">${escapeHtml(c.dimensions || '')}</span>
+                  </td>
+                  <td class="pl-price">
+                    ${formatRM(c.purchasePrice)}
+                    <span class="pl-sub">+SST ${sstPct}%: ${formatDenganSst(c.purchasePrice, sstPct)}</span>
+                  </td>
+                  <td style="text-align:right;">
+                    <button type="button" class="pl-quote-btn" data-quick-quote="container-purchase" data-item-id="${escapeHtml(c.id)}">Quote →</button>
+                  </td>
+                </tr>
+              `
+                )
+                .join('')}
+              <tr class="pl-highlight-row">
+                <td>
+                  <strong>Delivery &amp; Placement (Klang Valley)</strong>
+                  <span class="pl-sub">Self-collect option also available (RM 0)</span>
+                </td>
+                <td class="pl-price">${formatRM(containers[0]?.kvTransportFee ?? cRules.kvTransportFee ?? 5000)}</td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <!-- Lorry Delivery Rates -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Lorry Delivery Rates (Distance-Based RM/km)</h2>
+            <p class="card-desc">Used for custom routes, non-Shah Alam origins, 10-Ton lorries, or when Distance mode is selected.</p>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="pl-table">
+            <thead>
+              <tr>
+                <th>Lorry Size</th>
+                <th>Capacity</th>
+                <th>Base Fare</th>
+                <th>Price / km</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${vehicles
+                .map(
+                  (v) => `
+                <tr>
+                  <td>
+                    <strong>${escapeHtml(v.name)}</strong>
+                    <span class="pl-sub">${escapeHtml(v.subtitle || '')}</span>
+                  </td>
+                  <td>${(v.maxWeightKg / 1000).toFixed(0)}T (${v.maxWeightKg.toLocaleString()} kg) · ${v.maxPallets} pallets</td>
+                  <td class="pl-price">
+                    ${formatRM(v.baseRate)}
+                    <span class="pl-sub">Includes first ${v.includedKm} km</span>
+                  </td>
+                  <td class="pl-price">${formatRM(v.perKmRate)} / km</td>
+                  <td style="text-align:right;">
+                    <button type="button" class="pl-quote-btn" data-quick-quote="lorry" data-item-id="${escapeHtml(v.id)}">Quote →</button>
+                  </td>
+                </tr>
+              `
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Manpower, Extra Drops & Add-On Services -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Manpower, Multi-Drop &amp; Additional Services</h2>
+            <p class="card-desc">Live add-on pricing linked with the Calculator and Rate Card.</p>
+          </div>
+        </div>
+        <div class="pl-addons-grid">
+          <div class="pl-addon-card">
+            <div>
+              <strong>Extra Drop Point</strong>
+              <small>Multi-drop delivery (Grab-style)</small>
+            </div>
+            <span class="pl-price">${formatRM(rateCard.rules.extraStopFee)}/drop</span>
+          </div>
+          ${services
+            .map((s) => {
+              const tag =
+                s.chargeType === 'percent'
+                  ? `+${s.rate}%`
+                  : s.chargeType === 'stepper'
+                  ? `${formatRM(s.rate)}/${s.unit || 'unit'}`
+                  : formatRM(s.rate);
+              return `
+                <div class="pl-addon-card">
+                  <div>
+                    <strong>${escapeHtml(s.name)}</strong>
+                    <small>${escapeHtml(s.description || '')}</small>
+                  </div>
+                  <span class="pl-price">${escapeHtml(tag)}</span>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+
+      <!-- Trip, Round-Trip, Speed & Tax Rules -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Trip, Round-Trip, Urgency &amp; Tax Rules</h2>
+            <p class="card-desc">All active surcharge &amp; discount rules linked to the Calculator.</p>
+          </div>
+        </div>
+        <div class="pl-addons-grid">
+          <div class="pl-addon-card">
+            <div><strong>Round-Trip (Return Empty)</strong><small>Return leg distance rate</small></div>
+            <span class="pl-price">${rateCard.rules.returnEmptyPercent}% of km fare</span>
+          </div>
+          <div class="pl-addon-card">
+            <div><strong>Round-Trip (Backload)</strong><small>Return leg with cargo</small></div>
+            <span class="pl-price">${rateCard.rules.returnLoadedPercent}% of km fare</span>
+          </div>
+          <div class="pl-addon-card">
+            <div><strong>Express / Same-Day</strong><small>Priority dispatch surcharge</small></div>
+            <span class="pl-price">+${rateCard.rules.expressSurchargePercent}%</span>
+          </div>
+          <div class="pl-addon-card">
+            <div><strong>Night Urgent</strong><small>After-hours direct dispatch</small></div>
+            <span class="pl-price">+${rateCard.rules.urgentNightSurchargePercent}%</span>
+          </div>
+          <div class="pl-addon-card">
+            <div><strong>Fuel Surcharge</strong><small>Optional distance fuel fee</small></div>
+            <span class="pl-price">+${rateCard.rules.fuelSurchargePercent}%</span>
+          </div>
+          <div class="pl-addon-card">
+            <div><strong>Service Tax / SST</strong><small>Applied on freight &amp; rental</small></div>
+            <span class="pl-price">${rateCard.rules.sstPercent}%</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  dom.priceListContent.innerHTML = subTabsHtml + bodyHtml;
+
+  if (priceListSubTab === 'coldtruck') {
+    renderZoneRateTableContent();
+  }
 }
 
 // ==================== RATE CARD TAB RENDERERS ====================
@@ -1636,8 +2092,49 @@ function renderRateCardTab() {
     input.value = rateCard.company[input.dataset.company] ?? '';
   });
 
+  renderRateCardColdRoom();
+  renderZoneOverrides();
   renderRateCardContainers();
   renderRateCardServices();
+}
+
+function renderRateCardColdRoom() {
+  if (!dom.rateCardColdRoomBody) return;
+  const items = Array.isArray(rateCard.coldRoomItems) ? rateCard.coldRoomItems : [];
+  dom.rateCardColdRoomBody.innerHTML = items
+    .map(
+      (item, idx) => `
+      <tr>
+        <td><input type="text" data-cr-idx="${idx}" data-cr-field="name" value="${escapeHtml(item.name)}" aria-label="Cold room item name" /></td>
+        <td><input type="text" data-cr-idx="${idx}" data-cr-field="unit" value="${escapeHtml(item.unit || '')}" aria-label="Unit" /></td>
+        <td><input type="number" class="highlight-rate" min="0" step="0.5" data-cr-idx="${idx}" data-cr-field="price" value="${item.price}" aria-label="Price RM" /></td>
+        <td><input type="text" data-cr-idx="${idx}" data-cr-field="note" value="${escapeHtml(item.note || '')}" placeholder="Optional note" aria-label="Note" /></td>
+        <td><button type="button" class="icon-btn danger" data-cr-delete="${idx}" title="Remove item" ${item.isStorage ? 'disabled' : ''}>✕</button></td>
+      </tr>
+    `
+    )
+    .join('');
+}
+
+function renderZoneOverrides() {
+  if (!dom.zoneOverridesList) return;
+  const overrides = Array.isArray(rateCard.zoneOverrides) ? rateCard.zoneOverrides : [];
+  if (overrides.length === 0) {
+    dom.zoneOverridesList.innerHTML = `<span style="font-size:0.78rem;color:var(--ink-muted);">No custom postcode overrides yet — using official 2,200+ Shah Alam zone prices.</span>`;
+    return;
+  }
+  dom.zoneOverridesList.innerHTML = overrides
+    .map(
+      (ov, idx) => `
+      <div class="zone-ov-chip">
+        <strong>${escapeHtml(ov.postcode)} · ${escapeHtml(ov.city)}</strong>
+        <span>(${escapeHtml(ov.state)})</span>
+        <span class="tabular">1T RM ${ov.price1t ?? '—'} · 3T RM ${ov.price3t ?? '—'} · 5T RM ${ov.price5t ?? '—'}</span>
+        <button type="button" class="stop-del-btn" data-zone-ov-del="${idx}" title="Remove override">✕</button>
+      </div>
+    `
+    )
+    .join('');
 }
 
 function renderRateCardContainers() {
@@ -1860,6 +2357,13 @@ async function loadInitialCloudRateCard() {
         ...(rateCard.containerRules || {}),
         ...(remoteCard.containerRules || {}),
       },
+      coldRoomItems:
+        Array.isArray(remoteCard.coldRoomItems) && remoteCard.coldRoomItems.length > 0
+          ? remoteCard.coldRoomItems
+          : rateCard.coldRoomItems,
+      zoneOverrides: Array.isArray(remoteCard.zoneOverrides)
+        ? remoteCard.zoneOverrides
+        : rateCard.zoneOverrides || [],
     };
     saveRateCard(rateCard);
     renderRateCardTab();
@@ -1899,6 +2403,7 @@ function applyUserPermissionsUI() {
 
   dom.quickPerKmInput.disabled = !perms.canEditRates;
   dom.openRateCardLink.classList.toggle('hidden', !perms.canEditRates);
+  dom.editColdRoomLink?.classList.toggle('hidden', !perms.canEditRates);
   dom.editContainersLink.classList.toggle('hidden', !perms.canEditRates);
   dom.editServicesLink.classList.toggle('hidden', !perms.canEditRates);
   dom.priceListEditRatesBtn.classList.toggle('hidden', !perms.canEditRates);
@@ -2219,19 +2724,24 @@ function renderSavedQuotes() {
         dateStyle: 'medium',
         timeStyle: 'short',
       });
+      const isColdRoom = q.input?.calcMode === 'coldroom';
       const qDrops = ensureDropPoints(q.input);
       const firstDrop = qDrops[0]?.location || 'Drop-off';
       const lastDrop = qDrops[qDrops.length - 1]?.location || 'Drop-off';
-      const routeText =
-        qDrops.length > 1
-          ? `${q.input.pickup || 'Pick-up'} → ${firstDrop} → … → ${lastDrop}`
-          : `${q.input.pickup || 'Pick-up'} → ${lastDrop}`;
-      const stopSummary = qDrops.length > 1 ? ` · ${qDrops.length} drop points` : '';
+      const routeText = isColdRoom
+        ? `❄️ ${q.vehicleName || 'Cold Room Rental'}`
+        : qDrops.length > 1
+        ? `${q.input.pickup || 'Pick-up'} → ${firstDrop} → … → ${lastDrop}`
+        : `${q.input.pickup || 'Pick-up'} → ${lastDrop}`;
+      const stopSummary = !isColdRoom && qDrops.length > 1 ? ` · ${qDrops.length} drop points` : '';
       const manpowerCount = sanitizePositive(
         q.input.serviceValues?.manpower ?? q.input.loadersCount ?? 0
       );
-      const manpowerSummary = manpowerCount > 0 ? ` · ${manpowerCount} helper(s)` : '';
+      const manpowerSummary = !isColdRoom && manpowerCount > 0 ? ` · ${manpowerCount} helper(s)` : '';
       const clientStr = q.input.customerName ? ` · ${q.input.customerName}` : '';
+      const detailText = isColdRoom
+        ? `Cold Room Rental${escapeHtml(clientStr)} · ${escapeHtml(dateStr)}`
+        : `${escapeHtml(q.vehicleName)} · ${q.totalTripKm} km${stopSummary}${manpowerSummary}${escapeHtml(clientStr)} · ${escapeHtml(dateStr)}`;
       return `
         <div class="saved-quote-item">
           <div class="saved-quote-meta">
@@ -2240,7 +2750,7 @@ function renderSavedQuotes() {
               <span class="saved-quote-route">${escapeHtml(routeText)}</span>
             </div>
             <div class="saved-quote-details">
-              ${escapeHtml(q.vehicleName)} · ${q.totalTripKm} km${stopSummary}${manpowerSummary}${escapeHtml(clientStr)} · ${escapeHtml(dateStr)}
+              ${detailText}
             </div>
           </div>
           <div class="saved-quote-right">
@@ -2279,7 +2789,7 @@ function renderPrintSheet(quoteNumber = '') {
           <div>Tel / WhatsApp: ${escapeHtml(co.phone)} · ${escapeHtml(co.email)}</div>
         </div>
         <div style="text-align:right;">
-          <h2 style="margin:0;color:#18181b;">${quote.mode === 'container' ? 'CONTAINER QUOTATION' : 'LORRY TRANSPORT QUOTATION'}</h2>
+          <h2 style="margin:0;color:#18181b;">${quote.mode === 'container' ? 'CONTAINER QUOTATION' : quote.mode === 'coldroom' ? 'COLD ROOM RENTAL QUOTATION' : 'COLD TRUCK QUOTATION'}</h2>
           <div>Ref: <strong>${escapeHtml(ref)}</strong></div>
           <div>Date: ${new Date().toLocaleDateString('en-MY', { dateStyle: 'long' })}</div>
         </div>
@@ -2287,10 +2797,16 @@ function renderPrintSheet(quoteNumber = '') {
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px;">
         <div>
-          <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:#71717a;">Route (${drops.length} Drop Point${drops.length > 1 ? 's' : ''})</h3>
-          <div>Pick-up: <strong>${escapeHtml(calcState.pickup || 'Pick-up')}</strong></div>
-          ${dropsHtml}
-          <div>Total Distance: <strong>${quote.totalTripKm} km</strong> (${escapeHtml(dom.quoteTripBadge.textContent)})</div>
+          ${
+            quote.mode === 'coldroom'
+              ? `<h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:#71717a;">Cold Room Facility</h3>
+                 <div>Storage: <strong>${quote.storageEnabled ? `${quote.pallets} pallets × ${quote.days} days` : 'Warehouse Handling Only'}</strong></div>
+                 <div>Pallet Spec: <strong>1.2m × 1.0m × 1.5m (Max 1,000 kg)</strong></div>`
+              : `<h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:#71717a;">Route (${drops.length} Drop Point${drops.length > 1 ? 's' : ''})</h3>
+                 <div>Pick-up: <strong>${escapeHtml(calcState.pickup || (quote.isZonePricingActive ? 'Shah Alam' : 'Pick-up'))}</strong></div>
+                 ${dropsHtml}
+                 <div>${quote.isZonePricingActive && quote.zoneRate ? `Zone Rate: <strong>${escapeHtml(quote.zoneRate.city)}, ${escapeHtml(quote.zoneRate.state)} (${escapeHtml(quote.zoneRate.postcode)})</strong>` : `Total Distance: <strong>${quote.totalTripKm} km</strong> (${escapeHtml(dom.quoteTripBadge.textContent)})`}</div>`
+          }
         </div>
         <div>
           <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:#71717a;">Order Details</h3>
@@ -2299,6 +2815,8 @@ function renderPrintSheet(quoteNumber = '') {
           ${
             quote.mode === 'container'
               ? `<div>Quantity: <strong>${quote.qty} unit(s)</strong></div>`
+              : quote.mode === 'coldroom'
+              ? `<div>Line Items: <strong>${quote.activeItemCount} service(s)</strong></div>`
               : `<div>Cargo: <strong>${quote.weightKg.toLocaleString()} kg · ${quote.pallets} pallet(s)</strong></div>`
           }
         </div>
@@ -2341,6 +2859,11 @@ function renderPrintPriceListSheet() {
   const containers = rateCard.containers || [];
   const vehicles = rateCard.vehicles || [];
   const services = rateCard.services || [];
+  const coldRoomItems =
+    Array.isArray(rateCard.coldRoomItems) && rateCard.coldRoomItems.length > 0
+      ? rateCard.coldRoomItems
+      : DEFAULT_COLD_ROOM_ITEMS;
+  const sstPct = sanitizePositive(rateCard.rules?.sstPercent ?? 6);
 
   dom.printQuotationSheet.innerHTML = `
     <div class="print-sheet">
@@ -2355,7 +2878,19 @@ function renderPrintPriceListSheet() {
         </div>
       </div>
 
-      <h3 style="margin:14px 0 6px;">Container Rental (Minimum ${minMos} Months) &amp; Purchase</h3>
+      <h3 style="margin:14px 0 6px;">Cold Room Rental &amp; Warehouse Handling</h3>
+      <table class="print-table">
+        <thead><tr><th>Item / Service</th><th>Unit</th><th>Tanpa SST</th><th>Dengan SST ${sstPct}%</th></tr></thead>
+        <tbody>
+          ${coldRoomItems
+            .map(
+              (item) => `<tr><td><strong>${escapeHtml(item.name)}</strong></td><td>${escapeHtml(item.unit)}</td><td>${formatRM(item.price)}</td><td>${formatDenganSst(item.price, sstPct)}</td></tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+
+      <h3 style="margin:18px 0 6px;">Container Rental (Minimum ${minMos} Months) &amp; Purchase</h3>
       <table class="print-table">
         <thead><tr><th>Item</th><th>Rental (Min ${minMos} mos)</th><th>Purchase</th><th>Klang Valley Delivery &amp; Pickup</th></tr></thead>
         <tbody>
@@ -2451,6 +2986,10 @@ function bindEvents() {
   });
   dom.openRateCardLink.addEventListener('click', () => switchTab('rates'));
   dom.priceListEditRatesBtn.addEventListener('click', () => switchTab('rates'));
+  dom.editColdRoomLink?.addEventListener('click', () => {
+    switchTab('rates');
+    dom.coldRoomRateCardSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
   dom.editContainersLink.addEventListener('click', () => {
     switchTab('rates');
     dom.containerRateCardSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2460,7 +2999,7 @@ function bindEvents() {
     dom.servicesRateCardSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
-  // Price List Tab Quick Quote Links & Share Actions
+  // Price List Tab Sub-Tabs, Zone Search/Filter, Quick Quote Links & Share Actions
   dom.copyPriceListWaBtn.addEventListener('click', () => {
     copyTextSafe(buildPriceListWhatsAppText(), 'Price list copied for WhatsApp!');
   });
@@ -2468,12 +3007,82 @@ function bindEvents() {
     renderPrintPriceListSheet();
     window.print();
   });
+  dom.priceListContent.addEventListener('input', (e) => {
+    if (e.target.id === 'zoneSearchInput') {
+      zoneSearchQuery = e.target.value;
+      zoneRowLimit = 100;
+      renderZoneRateTableContent();
+    }
+  });
+  dom.priceListContent.addEventListener('change', (e) => {
+    if (e.target.id === 'zoneStateFilterSelect') {
+      zoneStateFilter = e.target.value;
+      zoneRowLimit = 100;
+      renderZoneRateTableContent();
+    }
+  });
   dom.priceListContent.addEventListener('click', (e) => {
+    const subTabBtn = e.target.closest('[data-pl-subtab]');
+    if (subTabBtn) {
+      priceListSubTab = subTabBtn.dataset.plSubtab;
+      renderPriceListTab();
+      return;
+    }
+
+    const tonneBtn = e.target.closest('[data-zone-tonne-tab]');
+    if (tonneBtn) {
+      zoneSelectedTonne = tonneBtn.dataset.zoneTonneTab;
+      dom.priceListContent.querySelectorAll('[data-zone-tonne-tab]').forEach((b) => {
+        b.classList.toggle('active', b === tonneBtn);
+      });
+      renderZoneRateTableContent();
+      return;
+    }
+
+    if (e.target.id === 'zoneLoadMoreBtn') {
+      zoneRowLimit += 100;
+      renderZoneRateTableContent();
+      return;
+    }
+
+    if (e.target.id === 'zoneShowAllBtn') {
+      zoneRowLimit = 5000;
+      renderZoneRateTableContent();
+      return;
+    }
+
     const btn = e.target.closest('[data-quick-quote]');
     if (!btn) return;
     const type = btn.dataset.quickQuote;
     const itemId = btn.dataset.itemId;
-    if (type === 'lorry') {
+    if (type === 'zone') {
+      const zCity = btn.dataset.zoneCity || '';
+      const zState = btn.dataset.zoneState || '';
+      const zPostcode = btn.dataset.zonePostcode || '';
+      const zTonne = btn.dataset.zoneTonne || '1ton';
+      calcState.calcMode = 'lorry';
+      calcState.pricingBasis = 'zone';
+      calcState.vehicleId = zTonne;
+      calcState.pickup = 'Shah Alam';
+      calcState.pickupCoords = null;
+      calcState.dropPoints = [
+        {
+          id: `drop-zone-${Date.now()}`,
+          location: `${zCity}, ${zState} (${zPostcode})`,
+          coords: null,
+          type: 'dropoff',
+          legKm: 0,
+        },
+      ];
+      lastRouteGeometry = null;
+      syncCalcInputsFromState();
+      switchTab('calculator');
+      resolveRouteDistances({ allowOnline: true, updateTolls: false });
+      showToast(`Loaded Shah Alam → ${zCity} (${zPostcode}) zone rate`);
+      return;
+    } else if (type === 'coldroom') {
+      calcState.calcMode = 'coldroom';
+    } else if (type === 'lorry') {
       calcState.calcMode = 'lorry';
       calcState.vehicleId = itemId;
     } else if (type === 'container-rental') {
@@ -2490,7 +3099,59 @@ function bindEvents() {
     showToast('Loaded item into calculator');
   });
 
-  // Mode Switcher (Lorry Delivery vs Container Rental/Purchase)
+  // Zone vs Distance Toggle inside Calculator
+  dom.zoneModeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      calcState.pricingBasis = btn.dataset.zoneMode === 'distance' ? 'distance' : 'zone';
+      recalculateAndRender();
+    });
+  });
+
+  // Cold Room Controls inside Calculator
+  dom.coldRoomStorageToggle?.addEventListener('change', (e) => {
+    calcState.coldRoomStorageEnabled = e.target.checked;
+    recalculateAndRender();
+  });
+  dom.crPalletsMinus?.addEventListener('click', () => {
+    const storageItem = (rateCard.coldRoomItems || []).find((i) => i.isStorage);
+    const minQty = Math.max(1, Math.floor(sanitizePositive(storageItem?.minQty ?? 5)));
+    calcState.coldRoomPallets = Math.max(minQty, calcState.coldRoomPallets - 1);
+    recalculateAndRender();
+  });
+  dom.crPalletsPlus?.addEventListener('click', () => {
+    calcState.coldRoomPallets += 1;
+    recalculateAndRender();
+  });
+  dom.crDaysMinus?.addEventListener('click', () => {
+    const storageItem = (rateCard.coldRoomItems || []).find((i) => i.isStorage);
+    const minDays = Math.max(1, Math.floor(sanitizePositive(storageItem?.minDays ?? 14)));
+    calcState.coldRoomDays = Math.max(minDays, calcState.coldRoomDays - 1);
+    recalculateAndRender();
+  });
+  dom.crDaysPlus?.addEventListener('click', () => {
+    calcState.coldRoomDays += 1;
+    recalculateAndRender();
+  });
+  dom.clearColdRoomQtyBtn?.addEventListener('click', () => {
+    calcState.coldRoomQuantities = {};
+    recalculateAndRender();
+    showToast('Cleared warehouse handling quantities');
+  });
+  dom.coldRoomItemsList?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-cr-step]');
+    if (!btn) return;
+    const itemId = btn.dataset.crStep;
+    const delta = Number(btn.dataset.delta);
+    const current = sanitizePositive(calcState.coldRoomQuantities?.[itemId] ?? 0);
+    const next = Math.max(0, current + delta);
+    calcState.coldRoomQuantities = {
+      ...(calcState.coldRoomQuantities || {}),
+      [itemId]: next,
+    };
+    recalculateAndRender();
+  });
+
+  // Mode Switcher (Cold Truck vs Cold Room vs Container)
   dom.modeBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       calcState.calcMode = btn.dataset.calcMode;
@@ -2500,6 +3161,9 @@ function bindEvents() {
         b.setAttribute('aria-selected', String(isAct));
       });
       recalculateAndRender();
+      if (calcState.calcMode !== 'coldroom') {
+        setTimeout(() => routeMap?.invalidateSize(), 60);
+      }
     });
   });
 
@@ -2737,6 +3401,7 @@ function bindEvents() {
       lastRouteGeometry = null;
       openAutocompleteFor(e.target, 'drop', idx);
       resolveRouteDistances({ allowOnline: false, updateTolls: true });
+      recalculateAndRender();
     }
   });
   dom.dropPointsList.addEventListener('click', (e) => {
@@ -3003,6 +3668,101 @@ function bindEvents() {
     showToast('Added new lorry size');
   });
 
+  // Editable Cold Room Price List
+  dom.addColdRoomItemBtn?.addEventListener('click', () => {
+    if (!Array.isArray(rateCard.coldRoomItems)) rateCard.coldRoomItems = [];
+    rateCard.coldRoomItems.push({
+      id: `cr-${Date.now()}`,
+      code: String(rateCard.coldRoomItems.length + 1),
+      name: 'New Cold Room Service',
+      unit: 'Pallet',
+      price: 25,
+      note: '',
+    });
+    persistRateCardToStorageAndCloud();
+    renderRateCardColdRoom();
+    recalculateAndRender();
+    showToast('Added Cold Room item');
+  });
+  dom.rateCardColdRoomBody?.addEventListener('input', (e) => {
+    const idx = Number(e.target.dataset.crIdx);
+    const field = e.target.dataset.crField;
+    if (!Number.isInteger(idx) || !field || !rateCard.coldRoomItems?.[idx]) return;
+    rateCard.coldRoomItems[idx][field] =
+      field === 'price' ? sanitizePositive(e.target.value) : e.target.value;
+    persistRateCardToStorageAndCloud();
+    recalculateAndRender();
+  });
+  dom.rateCardColdRoomBody?.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-cr-delete]');
+    if (!delBtn || !rateCard.coldRoomItems) return;
+    const idx = Number(delBtn.dataset.crDelete);
+    if (rateCard.coldRoomItems[idx]?.isStorage) return;
+    const [removed] = rateCard.coldRoomItems.splice(idx, 1);
+    persistRateCardToStorageAndCloud();
+    renderRateCardColdRoom();
+    recalculateAndRender();
+    showToast(`Removed "${removed?.name || 'item'}"`);
+  });
+
+  // Editable Zone / Poskod Custom Overrides
+  dom.zoneOvPostcode?.addEventListener('input', (e) => {
+    const val = e.target.value.replace(/\D/g, '').slice(0, 5);
+    if (val.length === 5) {
+      const hit = findZoneRate(val, rateCard.zoneOverrides || []);
+      if (hit) {
+        dom.zoneOvCity.value = hit.city;
+        dom.zoneOvState.value = hit.state;
+        dom.zoneOvP1.value = hit.price1t ?? '';
+        dom.zoneOvP3.value = hit.price3t ?? '';
+        dom.zoneOvP5.value = hit.price5t ?? '';
+      }
+    }
+  });
+  dom.zoneOverrideForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const postcode = dom.zoneOvPostcode.value.trim().padStart(5, '0');
+    const city = dom.zoneOvCity.value.trim().toUpperCase();
+    const state = dom.zoneOvState.value.trim().toUpperCase();
+    if (!/^\d{5}$/.test(postcode) || !city || !state) {
+      showToast('Enter a valid 5-digit poskod, bandar, and negeri.');
+      return;
+    }
+    const p1 = dom.zoneOvP1.value === '' ? null : sanitizePositive(dom.zoneOvP1.value);
+    const p3 = dom.zoneOvP3.value === '' ? null : sanitizePositive(dom.zoneOvP3.value);
+    const p5 = dom.zoneOvP5.value === '' ? null : sanitizePositive(dom.zoneOvP5.value);
+    if (!Array.isArray(rateCard.zoneOverrides)) rateCard.zoneOverrides = [];
+    const existingIdx = rateCard.zoneOverrides.findIndex((o) => o.postcode === postcode);
+    const entry = {
+      postcode,
+      city,
+      state,
+      price1t: p1,
+      price3t: p3,
+      price5t: p5,
+      notCovered: p1 === null && p3 === null && p5 === null,
+    };
+    if (existingIdx >= 0) {
+      rateCard.zoneOverrides[existingIdx] = entry;
+    } else {
+      rateCard.zoneOverrides.unshift(entry);
+    }
+    dom.zoneOverrideForm.reset();
+    persistRateCardToStorageAndCloud();
+    renderZoneOverrides();
+    recalculateAndRender();
+    showToast(`Saved custom zone rate for ${postcode} (${city})`);
+  });
+  dom.zoneOverridesList?.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-zone-ov-del]');
+    if (!delBtn || !Array.isArray(rateCard.zoneOverrides)) return;
+    const [removed] = rateCard.zoneOverrides.splice(Number(delBtn.dataset.zoneOvDel), 1);
+    persistRateCardToStorageAndCloud();
+    renderZoneOverrides();
+    recalculateAndRender();
+    showToast(`Removed override for ${removed?.postcode || 'zone'}`);
+  });
+
   // Editable Container Price List
   dom.addContainerBtn.addEventListener('click', () => {
     if (!Array.isArray(rateCard.containers)) rateCard.containers = [];
@@ -3169,6 +3929,12 @@ function bindEvents() {
         services: Array.isArray(parsed.services) ? parsed.services : rateCard.services,
         containers: Array.isArray(parsed.containers) ? parsed.containers : rateCard.containers,
         containerRules: { ...(rateCard.containerRules || {}), ...(parsed.containerRules || {}) },
+        coldRoomItems: Array.isArray(parsed.coldRoomItems) && parsed.coldRoomItems.length > 0
+          ? parsed.coldRoomItems
+          : rateCard.coldRoomItems,
+        zoneOverrides: Array.isArray(parsed.zoneOverrides)
+          ? parsed.zoneOverrides
+          : rateCard.zoneOverrides || [],
       };
       persistRateCardToStorageAndCloud();
       renderRateCardTab();

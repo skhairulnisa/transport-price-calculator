@@ -65,17 +65,34 @@ export function calculateFreightQuote(input, rateCard) {
 
   const baseRate = roundMoney(sanitizePositive(vehicle.baseRate));
   const perKmRate = sanitizePositive(vehicle.perKmRate);
-  const outboundDistanceCharge = roundMoney(billableOutboundKm * perKmRate);
 
-  // 2. Round-trip return leg
-  const tripType = input.tripType || 'one-way'; // 'one-way' | 'round-empty' | 'round-loaded'
+  // Check if official Shah Alam fixed zone rate applies
+  const zoneRate = input.zoneRate || null;
+  let zonePrice = null;
+  if (input.useZoneRate && zoneRate && !zoneRate.notCovered) {
+    if (vehicle.id === '1ton' && Number.isFinite(zoneRate.price1t)) {
+      zonePrice = roundMoney(zoneRate.price1t);
+    } else if (vehicle.id === '3ton' && Number.isFinite(zoneRate.price3t)) {
+      zonePrice = roundMoney(zoneRate.price3t);
+    } else if (vehicle.id === '5ton' && Number.isFinite(zoneRate.price5t)) {
+      zonePrice = roundMoney(zoneRate.price5t);
+    }
+  }
+  const isZonePricingActive = zonePrice !== null && zonePrice > 0;
+
+  const outboundDistanceCharge = isZonePricingActive
+    ? 0
+    : roundMoney(billableOutboundKm * perKmRate);
+
+  // 2. Round-trip return leg (in Fixed Zone Rate mode, Shah Alam round-trip is already included!)
+  const tripType = isZonePricingActive ? 'zone-round-trip' : input.tripType || 'one-way';
   let returnLegCharge = 0;
   let returnFullEquiv = 0;
   let returnSavings = 0;
   let totalTripKm = oneWayDistanceKm;
   let returnPercentApplied = 0;
 
-  if (tripType === 'round-empty' || tripType === 'round-loaded') {
+  if (!isZonePricingActive && (tripType === 'round-empty' || tripType === 'round-loaded')) {
     totalTripKm = roundMoney(oneWayDistanceKm * 2);
     returnPercentApplied =
       tripType === 'round-loaded'
@@ -121,10 +138,12 @@ export function calculateFreightQuote(input, rateCard) {
     ? findRecommendedVehicle(vehicles, weightKg, pallets)
     : null;
 
-  // Core transport base (subject to urgency & fuel & cold chain percentages)
-  const transportSubtotal = roundMoney(
-    baseRate + outboundDistanceCharge + returnLegCharge + multiStopCharge
-  );
+  // Core transport base (subject to urgency & cold chain percentages)
+  const transportSubtotal = isZonePricingActive
+    ? roundMoney(zonePrice + multiStopCharge)
+    : roundMoney(
+        baseRate + outboundDistanceCharge + returnLegCharge + multiStopCharge
+      );
 
   // 5. Service level surcharge
   const serviceTier = input.serviceTier || 'standard'; // 'standard' | 'express' | 'urgent-night'
@@ -287,11 +306,12 @@ export function calculateFreightQuote(input, rateCard) {
     }
   }
 
-  // 7. Fuel surcharge (applies to transport subtotal)
+  // 7. Fuel surcharge (applies to distance-based transport subtotal; excluded on all-in fixed zone rates)
   const fuelSurchargePercent = sanitizePositive(rules.fuelSurchargePercent ?? 8);
-  const fuelSurcharge = input.includeFuelSurcharge
-    ? roundMoney(transportSubtotal * (fuelSurchargePercent / 100))
-    : 0;
+  const fuelSurcharge =
+    input.includeFuelSurcharge && !isZonePricingActive
+      ? roundMoney(transportSubtotal * (fuelSurchargePercent / 100))
+      : 0;
 
   // 8. Pass-through tolls & custom line items
   const tollsCharge = roundMoney(sanitizePositive(input.tolls));
@@ -369,27 +389,37 @@ export function calculateFreightQuote(input, rateCard) {
     weightKg > 0 ? roundMoney(grandTotal / (weightKg / 1000)) : 0;
 
   // Build clean itemized line items for UI / Print / WhatsApp
-  const lineItems = [
-    {
-      key: 'base',
-      label: `${vehicle.name} Base Rate`,
-      detail: `Includes first ${includedKm} km`,
-      amount: baseRate,
-      alwaysShow: true,
-    },
-    {
-      key: 'distance',
-      label: 'Outbound Distance Charge',
-      detail:
-        billableOutboundKm > 0
-          ? `${billableOutboundKm} billable km × ${formatRM(perKmRate)}/km`
-          : `Within ${includedKm} km base allowance`,
-      amount: outboundDistanceCharge,
-      alwaysShow: true,
-    },
-  ];
+  const lineItems = isZonePricingActive
+    ? [
+        {
+          key: 'zone-rate',
+          label: `Shah Alam Fixed Zone Rate (${vehicle.shortName || vehicle.name})`,
+          detail: `${zoneRate.city}, ${zoneRate.state} (${zoneRate.postcode}) · Shah Alam → Destination → Shah Alam`,
+          amount: zonePrice,
+          alwaysShow: true,
+        },
+      ]
+    : [
+        {
+          key: 'base',
+          label: `${vehicle.name} Base Rate`,
+          detail: `Includes first ${includedKm} km`,
+          amount: baseRate,
+          alwaysShow: true,
+        },
+        {
+          key: 'distance',
+          label: 'Outbound Distance Charge',
+          detail:
+            billableOutboundKm > 0
+              ? `${billableOutboundKm} billable km × ${formatRM(perKmRate)}/km`
+              : `Within ${includedKm} km base allowance`,
+          amount: outboundDistanceCharge,
+          alwaysShow: true,
+        },
+      ];
 
-  if (tripType !== 'one-way') {
+  if (!isZonePricingActive && tripType !== 'one-way') {
     lineItems.push({
       key: 'return-leg',
       label:
@@ -485,7 +515,11 @@ export function calculateFreightQuote(input, rateCard) {
   }
 
   return {
+    mode: 'lorry',
     vehicle,
+    isZonePricingActive,
+    zoneRate,
+    zonePrice,
     oneWayDistanceKm,
     billableOutboundKm,
     totalTripKm,
@@ -506,7 +540,8 @@ export function calculateFreightQuote(input, rateCard) {
       recommendedVehicle,
     },
     amounts: {
-      baseRate,
+      baseRate: isZonePricingActive ? 0 : baseRate,
+      zonePrice: isZonePricingActive ? zonePrice : 0,
       outboundDistanceCharge,
       returnLegCharge,
       returnSavings,
@@ -856,6 +891,201 @@ export function calculateContainerQuote(input, rateCard) {
 }
 
 /**
+ * Calculate Cold Room Rental & Warehouse Handling quote (Sheet 2: Cold Room).
+ */
+export function calculateColdRoomQuote(input, rateCard) {
+  const items = Array.isArray(rateCard?.coldRoomItems) ? rateCard.coldRoomItems : [];
+  const rules = rateCard?.rules || {};
+  const storageItem = items.find((i) => i.isStorage) || items[0] || null;
+  const storageEnabled = input.coldRoomStorageEnabled !== false;
+
+  const minQty = Math.max(1, Math.floor(sanitizePositive(storageItem?.minQty ?? 5)));
+  const minDays = Math.max(1, Math.floor(sanitizePositive(storageItem?.minDays ?? 14)));
+  const pallets = storageEnabled
+    ? Math.max(minQty, Math.floor(sanitizePositive(input.coldRoomPallets ?? minQty)))
+    : 0;
+  const days = storageEnabled
+    ? Math.max(minDays, Math.floor(sanitizePositive(input.coldRoomDays ?? minDays)))
+    : 0;
+
+  const lineItems = [];
+  let storageCharge = 0;
+  let handlingServicesTotal = 0;
+  let activeItemCount = 0;
+
+  if (storageEnabled && storageItem) {
+    const unitPrice = sanitizePositive(storageItem.price);
+    storageCharge = roundMoney(pallets * days * unitPrice);
+    activeItemCount += 1;
+    lineItems.push({
+      key: `cr-${storageItem.id}`,
+      label: storageItem.name || 'Storage Charges (Frozen) per day',
+      detail: `${pallets} pallets × ${days} days × ${formatRM(unitPrice)} / pallet / day (min ${minQty} pallets, ${minDays} days)`,
+      amount: storageCharge,
+      alwaysShow: true,
+    });
+  }
+
+  const qtyMap =
+    input.coldRoomQuantities && typeof input.coldRoomQuantities === 'object'
+      ? input.coldRoomQuantities
+      : {};
+
+  items
+    .filter((i) => !i.isStorage)
+    .forEach((item) => {
+      const qty = sanitizePositive(qtyMap[item.id]);
+      const unitPrice = sanitizePositive(item.price);
+      if (qty > 0 && unitPrice >= 0) {
+        const amt = roundMoney(qty * unitPrice);
+        handlingServicesTotal = roundMoney(handlingServicesTotal + amt);
+        activeItemCount += 1;
+        lineItems.push({
+          key: `cr-${item.id}`,
+          label: item.name || 'Cold Room Service',
+          detail: `${qty} × ${formatRM(unitPrice)} / ${item.unit || 'unit'}`,
+          amount: amt,
+        });
+      }
+    });
+
+  // Custom line items
+  const customItems = Array.isArray(input.customItems)
+    ? input.customItems
+        .map((item) => ({
+          id: item.id,
+          label: String(item.label || '').trim() || 'Custom Charge',
+          amount: roundMoney(Number(item.amount) || 0),
+        }))
+        .filter((item) => item.amount !== 0)
+    : [];
+  const customItemsTotal = roundMoney(
+    customItems.reduce((sum, item) => sum + item.amount, 0)
+  );
+
+  customItems.forEach((ci, idx) => {
+    lineItems.push({
+      key: `custom-${ci.id || idx}`,
+      label: ci.label,
+      detail: ci.amount < 0 ? 'Custom deduction' : 'Custom added charge',
+      amount: ci.amount,
+      isDiscount: ci.amount < 0,
+      isCustom: true,
+    });
+  });
+
+  const preDiscountSubtotal = roundMoney(
+    Math.max(0, storageCharge + handlingServicesTotal + customItemsTotal)
+  );
+
+  const discountType = input.discountType || 'percent';
+  const discountValue = sanitizePositive(input.discountValue);
+  let discountAmount = 0;
+  if (discountValue > 0) {
+    discountAmount =
+      discountType === 'percent'
+        ? roundMoney(preDiscountSubtotal * (Math.min(100, discountValue) / 100))
+        : roundMoney(Math.min(preDiscountSubtotal, discountValue));
+  }
+
+  if (discountAmount > 0) {
+    lineItems.push({
+      key: 'discount',
+      label: 'Client Discount',
+      detail:
+        discountType === 'percent'
+          ? `${Math.min(100, discountValue)}% off`
+          : 'Flat discount',
+      amount: -discountAmount,
+      isDiscount: true,
+    });
+  }
+
+  const subtotalAfterDiscount = roundMoney(
+    Math.max(0, preDiscountSubtotal - discountAmount)
+  );
+
+  const sstPercent = sanitizePositive(rules.sstPercent ?? 6);
+  const sstAmount = input.includeSst
+    ? roundMoney(subtotalAfterDiscount * (sstPercent / 100))
+    : 0;
+
+  const calculatedGrandTotal = roundMoney(subtotalAfterDiscount + sstAmount);
+  const hasCustomOverride =
+    input.customPriceEnabled &&
+    input.customPriceOverride !== '' &&
+    input.customPriceOverride !== null &&
+    input.customPriceOverride !== undefined &&
+    Number.isFinite(Number(input.customPriceOverride)) &&
+    Number(input.customPriceOverride) >= 0;
+
+  const grandTotal = hasCustomOverride
+    ? roundMoney(Number(input.customPriceOverride))
+    : calculatedGrandTotal;
+  const customAdjustment = hasCustomOverride
+    ? roundMoney(grandTotal - calculatedGrandTotal)
+    : 0;
+
+  return {
+    mode: 'coldroom',
+    storageEnabled,
+    pallets,
+    days,
+    minQty,
+    minDays,
+    activeItemCount,
+    totalTripKm: 0,
+    oneWayDistanceKm: 0,
+    extraStopsCount: 0,
+    tripType: 'coldroom',
+    serviceTierLabel: storageEnabled
+      ? `Cold Room · ${pallets} Pallets × ${days} Days`
+      : `Cold Room Handling (${activeItemCount} item${activeItemCount === 1 ? '' : 's'})`,
+    vehicle: {
+      name: storageEnabled
+        ? `Cold Room (${pallets} Pallets × ${days} Days)`
+        : 'Cold Room Services',
+      baseRate: storageCharge,
+      perKmRate: 0,
+      maxWeightKg: pallets * 1000,
+      maxPallets: pallets,
+    },
+    weightKg: 0,
+    cbm: 0,
+    capacity: {
+      weightUtilPct: 0,
+      palletUtilPct: 0,
+      cbmUtilPct: 0,
+      excessWeightKg: 0,
+      excessPallets: 0,
+      isOverCapacity: false,
+      recommendedVehicle: null,
+    },
+    amounts: {
+      storageCharge,
+      handlingServicesTotal,
+      customItemsTotal,
+      preDiscountSubtotal,
+      discountAmount,
+      subtotalAfterDiscount,
+      sstPercent,
+      sstAmount,
+      calculatedGrandTotal,
+      hasCustomOverride,
+      customAdjustment,
+      grandTotal,
+    },
+    metrics: {
+      effectivePerKm: 0,
+      effectivePerPallet: pallets > 0 ? roundMoney(grandTotal / pallets) : 0,
+      effectivePerDay: days > 0 ? roundMoney(grandTotal / days) : 0,
+      effectivePerTon: 0,
+    },
+    lineItems,
+  };
+}
+
+/**
  * Generate a WhatsApp-friendly quotation message.
  */
 export function buildWhatsAppSummary(input, quote, company, quoteNumber = '') {
@@ -863,15 +1093,30 @@ export function buildWhatsAppSummary(input, quote, company, quoteNumber = '') {
   const pickup = input.pickup?.trim() || 'Pickup Point';
   const destination = input.destination?.trim() || 'Final Destination';
 
+  const titleLabel =
+    quote.mode === 'container'
+      ? 'Container Quotation'
+      : quote.mode === 'coldroom'
+      ? 'Cold Room Rental Quotation'
+      : 'Cold Truck Quotation';
+
   const lines = [
-    `*${company?.name || 'ColdTruck Express'} — ${quote.mode === 'container' ? 'Container Quotation' : 'Transport Quotation'}*`,
+    `*${company?.name || 'ColdTruck Express'} — ${titleLabel}*`,
   ];
   if (quoteNumber) lines.push(`Quote Ref: ${quoteNumber}`);
   if (input.customerName?.trim()) lines.push(`Client: ${input.customerName.trim()}`);
   lines.push(`Date: ${new Date().toLocaleDateString('en-MY', { dateStyle: 'medium' })}`);
   lines.push('');
 
-  if (quote.mode === 'container') {
+  if (quote.mode === 'coldroom') {
+    lines.push(`*Cold Room Storage & Handling Details*`);
+    if (quote.storageEnabled) {
+      lines.push(`• Frozen Storage: ${quote.pallets} pallets × ${quote.days} days (min ${quote.minQty} pallets, ${quote.minDays} days)`);
+      lines.push(`• Standard Pallet Size: 1.2m × 1.0m × 1.5m (Max 1,000 kg)`);
+    } else {
+      lines.push(`• Service Type: Cold Room Warehouse Handling / Unloading`);
+    }
+  } else if (quote.mode === 'container') {
     lines.push(`*Container Order Details*`);
     lines.push(`• Item: ${quote.container.name} × ${quote.qty} unit${quote.qty > 1 ? 's' : ''}`);
     lines.push(
@@ -894,22 +1139,28 @@ export function buildWhatsAppSummary(input, quote, company, quoteNumber = '') {
       `• Drop Point ${stops.length + 1}: ${destination} (${sanitizePositive(input.destinationKm)} km)`
     );
   } else {
-    const tripLabel =
-      quote.tripType === 'round-loaded'
-        ? 'Round-Trip (Return Loaded)'
-        : quote.tripType === 'round-empty'
-        ? 'Round-Trip (Return Empty)'
-        : 'One-Way';
+    const tripLabel = quote.isZonePricingActive
+      ? `Shah Alam Fixed Zone Rate (Round-Trip)`
+      : quote.tripType === 'round-loaded'
+      ? 'Round-Trip (Return Loaded)'
+      : quote.tripType === 'round-empty'
+      ? 'Round-Trip (Return Empty)'
+      : 'One-Way';
     lines.push(`*Route & Fleet*`);
     lines.push(`• Vehicle: ${quote.vehicle.name} (Max ${(quote.vehicle.maxWeightKg / 1000).toFixed(1)}T / ${quote.vehicle.maxPallets} pallets)`);
-    lines.push(`• Trip Type: ${tripLabel}`);
+    lines.push(`• Pricing: ${tripLabel}`);
+    if (quote.isZonePricingActive && quote.zoneRate) {
+      lines.push(`• Zone Matched: ${quote.zoneRate.city}, ${quote.zoneRate.state} (${quote.zoneRate.postcode})`);
+    }
     lines.push(`• Pickup: ${pickup}`);
     stops.forEach((s, idx) => {
       const typeTag = s.type === 'pickup' ? 'Pick-up' : 'Drop-off';
       lines.push(`• Stop ${idx + 1} (${typeTag}): ${s.location?.trim() || `Stop ${idx + 1}`} (${sanitizePositive(s.legKm)} km)`);
     });
-    lines.push(`• Destination: ${destination} (${sanitizePositive(input.destinationKm)} km)`);
-    lines.push(`• Total Distance: ${quote.totalTripKm} km${quote.tripType !== 'one-way' ? ` (${quote.oneWayDistanceKm} km each way)` : ''}`);
+    lines.push(`• Destination: ${destination}${sanitizePositive(input.destinationKm) > 0 ? ` (${sanitizePositive(input.destinationKm)} km)` : ''}`);
+    if (quote.totalTripKm > 0) {
+      lines.push(`• Total Distance: ${quote.totalTripKm} km${quote.tripType !== 'one-way' && !quote.isZonePricingActive ? ` (${quote.oneWayDistanceKm} km each way)` : ''}`);
+    }
     if (quote.weightKg > 0 || quote.pallets > 0) {
       const cargoParts = [];
       if (quote.weightKg > 0) cargoParts.push(`${quote.weightKg.toLocaleString()} kg`);

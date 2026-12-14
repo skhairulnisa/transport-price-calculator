@@ -2905,6 +2905,358 @@ body {
   }
 }
 
+.mode-switcher-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+/* ==================== SHAH ALAM ZONE MATCH BANNER ==================== */
+.zone-match-banner {
+  background: #ecfdf5;
+  border: 1.5px solid #6ee7b7;
+  border-radius: 11px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zone-match-banner.not-covered {
+  background: var(--danger-soft);
+  border-color: #fca5a5;
+}
+
+.zone-match-banner.distance-override {
+  background: #f8fafc;
+  border-color: var(--border-strong);
+}
+
+.zone-match-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.zone-match-badge {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--emerald);
+  color: #fff;
+  margin-bottom: 2px;
+}
+
+.zone-match-banner.not-covered .zone-match-badge {
+  background: var(--danger);
+}
+
+.zone-match-banner.distance-override .zone-match-badge {
+  background: #64748b;
+}
+
+.zone-match-info strong {
+  font-size: 0.84rem;
+  color: var(--ink);
+}
+
+.zone-match-info small {
+  font-size: 0.73rem;
+  color: var(--ink-secondary);
+}
+
+.zone-mode-toggle {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ==================== COLD ROOM CALCULATOR ==================== */
+.coldroom-storage-box {
+  background: #f0f9ff;
+  border: 1.5px solid #bae6fd;
+  border-radius: 11px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.coldroom-storage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coldroom-spec-note {
+  font-size: 0.72rem;
+  color: #0369a1;
+  line-height: 1.35;
+}
+
+.coldroom-items-list {
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.coldroom-item-row {
+  padding: 8px 10px;
+}
+
+.coldroom-item-row.active-qty {
+  border-color: var(--orange-border);
+  background: var(--orange-soft);
+}
+
+/* ==================== PRICE LIST SUB-TABS & POSKOD TABLE ==================== */
+.pl-subtabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: var(--bg-white);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 6px;
+  margin-bottom: 14px;
+}
+
+.pl-subtab-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 8px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+
+.pl-subtab-btn:hover {
+  color: var(--ink);
+  background: var(--bg-subtle);
+}
+
+.pl-subtab-btn.active {
+  background: var(--orange);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(241, 102, 34, 0.28);
+}
+
+.pl-subtab-count {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.pl-subtab-btn.active .pl-subtab-count {
+  background: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+.zone-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.zone-tonne-tabs {
+  display: flex;
+  gap: 18px;
+  border-bottom: 1.5px solid var(--border);
+  padding-bottom: 0;
+}
+
+.zone-tonne-tab {
+  border: none;
+  border-bottom: 2.5px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 8px 4px 9px;
+  margin-bottom: -1.5px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.zone-tonne-tab:hover {
+  color: var(--ink);
+}
+
+.zone-tonne-tab.active {
+  color: var(--ink);
+  font-weight: 800;
+  border-bottom-color: var(--ink);
+}
+
+.zone-filters-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.zone-search-input {
+  min-width: 220px;
+  flex: 1;
+  max-width: 340px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.84rem;
+  background: #fff;
+}
+
+.zone-search-input:focus,
+.zone-state-select:focus {
+  outline: none;
+  border-color: var(--orange);
+  box-shadow: 0 0 0 3px rgba(241, 102, 34, 0.12);
+}
+
+.zone-state-select {
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.84rem;
+  background: #fff;
+  color: var(--ink);
+}
+
+.zone-origin-banner {
+  background: var(--orange-soft);
+  border: 1px solid var(--orange-border);
+  color: #9a3412;
+  border-radius: 9px;
+  padding: 9px 12px;
+  font-size: 0.8rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.zone-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.zone-table th {
+  text-align: left;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  padding: 10px 12px;
+  border-bottom: 1.5px solid var(--border);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+
+.zone-table th.num,
+.zone-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.zone-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink);
+  vertical-align: middle;
+}
+
+.zone-table tbody tr:hover {
+  background: #fffaf7;
+}
+
+.not-covered-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid #fecaca;
+}
+
+.zone-override-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  background: var(--orange-soft);
+  color: var(--orange-hover);
+  border: 1px solid var(--orange-border);
+}
+
+.zone-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+/* ZONE OVERRIDES IN RATE CARD */
+.zone-override-form {
+  display: grid;
+  grid-template-columns: 110px 1.2fr 1fr 105px 105px 105px auto;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.zone-overrides-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.zone-ov-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 960px) {
+  .zone-override-form {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 1020px) {
   .lala-split {

@@ -28,6 +28,13 @@ export function loadRateCard() {
         ...defaults.containerRules,
         ...(parsed.containerRules || {}),
       },
+      coldRoomItems:
+        Array.isArray(parsed.coldRoomItems) && parsed.coldRoomItems.length > 0
+          ? parsed.coldRoomItems
+          : defaults.coldRoomItems,
+      zoneOverrides: Array.isArray(parsed.zoneOverrides)
+        ? parsed.zoneOverrides
+        : defaults.zoneOverrides,
     };
   } catch {
     return cloneDefaultRateCard();

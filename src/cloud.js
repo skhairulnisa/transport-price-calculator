@@ -94,7 +94,7 @@ export async function fetchCloudRateCard() {
   if (!sb) return null;
   const { data, error } = await sb
     .from('rate_cards')
-    .select('company, vehicles, rules, services, containers, container_rules, updated_at')
+    .select('company, vehicles, rules, services, containers, container_rules, cold_room_items, zone_overrides, updated_at')
     .eq('id', 'default')
     .maybeSingle();
 
@@ -106,6 +106,8 @@ export async function fetchCloudRateCard() {
     services: Array.isArray(data.services) ? data.services : [],
     containers: Array.isArray(data.containers) ? data.containers : [],
     containerRules: data.container_rules || {},
+    coldRoomItems: Array.isArray(data.cold_room_items) ? data.cold_room_items : [],
+    zoneOverrides: Array.isArray(data.zone_overrides) ? data.zone_overrides : [],
     updatedAt: data.updated_at,
   };
 }
@@ -121,6 +123,8 @@ export async function saveCloudRateCard(rateCard, userId = null) {
     services: rateCard.services || [],
     containers: rateCard.containers || [],
     container_rules: rateCard.containerRules || {},
+    cold_room_items: rateCard.coldRoomItems || [],
+    zone_overrides: rateCard.zoneOverrides || [],
     updated_by: userId || null,
     updated_at: new Date().toISOString(),
   };

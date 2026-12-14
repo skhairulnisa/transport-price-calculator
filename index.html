@@ -78,18 +78,21 @@
           <!-- LEFT PANEL: Lalamove-Style Booking & Options Drawer -->
           <div class="booking-drawer">
             <div class="drawer-scroll">
-              <!-- SERVICE MODE SWITCHER: Lorry Delivery vs Container Rental & Purchase -->
-              <div class="mode-switcher" role="tablist" aria-label="Service type">
+              <!-- SERVICE MODE SWITCHER: Cold Truck vs Cold Room vs Container -->
+              <div class="mode-switcher mode-switcher-3" role="tablist" aria-label="Service type">
                 <button type="button" class="mode-btn active" data-calc-mode="lorry" role="tab" aria-selected="true">
-                  <span>🚛 Lorry Delivery</span>
+                  <span>🚛 Cold Truck</span>
+                </button>
+                <button type="button" class="mode-btn" data-calc-mode="coldroom" role="tab" aria-selected="false">
+                  <span>❄️ Cold Room</span>
                 </button>
                 <button type="button" class="mode-btn" data-calc-mode="container" role="tab" aria-selected="false">
-                  <span>📦 Container Rental / Purchase</span>
+                  <span>📦 Container</span>
                 </button>
               </div>
 
               <!-- SECTION 1: ROUTE (Connected Orange Dots Box) -->
-              <div class="drawer-section">
+              <div class="drawer-section" id="routeSection">
                 <div class="section-heading-row">
                   <span class="section-label">ROUTE</span>
                   <div class="trip-mini-pills" role="radiogroup" aria-label="Trip mode">
@@ -147,6 +150,21 @@
 
               <!-- SECTION 2A: CHOOSE LORRY SIZE (Lorry Delivery Mode) -->
               <div class="drawer-section" id="lorryVehicleSection">
+                <!-- Automatic Shah Alam Fixed Zone / Poskod Banner -->
+                <div id="zoneMatchBanner" class="zone-match-banner hidden">
+                  <div class="zone-match-top">
+                    <div class="zone-match-info">
+                      <span class="zone-match-badge" id="zoneMatchBadge">SHAH ALAM ZONE RATE</span>
+                      <strong id="zoneMatchTitle">BANDAR PENAWAR, JOHOR (81930)</strong>
+                      <small id="zoneMatchSub">1T RM 1,400 · 3T RM 1,600 · 5T RM 1,800 (Tanpa SST · Round-Trip)</small>
+                    </div>
+                  </div>
+                  <div class="zone-mode-toggle" id="zoneModeToggleWrap">
+                    <button type="button" class="mini-pill active" data-zone-mode="zone">Fixed Zone Rate</button>
+                    <button type="button" class="mini-pill" data-zone-mode="distance">Distance (RM/km)</button>
+                  </div>
+                </div>
+
                 <div class="section-heading-row">
                   <span class="section-label">VEHICLE · LORRY SIZE</span>
                   <div class="quick-rate-pill" title="Change RM per km rate for the selected lorry">
@@ -170,6 +188,59 @@
                   </div>
                   <button type="button" id="upgradeVehicleBtn" class="btn-upgrade hidden"></button>
                 </div>
+              </div>
+
+              <!-- SECTION 2C: COLD ROOM RENTAL & WAREHOUSE HANDLING -->
+              <div class="drawer-section hidden" id="coldRoomSection">
+                <div class="section-heading-row">
+                  <span class="section-label">❄️ COLD ROOM STORAGE &amp; HANDLING</span>
+                  <button type="button" id="editColdRoomLink" class="inline-link">Edit price list</button>
+                </div>
+
+                <!-- Frozen Storage Main Card -->
+                <div class="coldroom-storage-box">
+                  <div class="coldroom-storage-head">
+                    <label class="inline-check">
+                      <input type="checkbox" id="coldRoomStorageToggle" checked />
+                      <span><strong>Frozen Storage</strong> (<span id="coldRoomStorageRateTag">RM 8.00</span> / Pallet / Day)</span>
+                    </label>
+                  </div>
+                  <div class="coldroom-spec-note" id="coldRoomStorageNote">
+                    Min 5 Pallets, min 14 days · Pallet: 1.2m × 1.0m × 1.5m (Max 1,000 kg)
+                  </div>
+                  <div class="container-controls-grid" id="coldRoomStorageSteppers">
+                    <div class="service-row container-mini-row">
+                      <div class="service-info">
+                        <span class="service-title">Pallets</span>
+                        <span class="service-sub" id="coldRoomMinPalletsHint">Min 5 pallets</span>
+                      </div>
+                      <div class="stepper-controls">
+                        <button type="button" class="stepper-btn" id="crPalletsMinus" aria-label="Decrease pallets">−</button>
+                        <span id="crPalletsVal" class="stepper-val tabular">5</span>
+                        <button type="button" class="stepper-btn" id="crPalletsPlus" aria-label="Increase pallets">+</button>
+                      </div>
+                    </div>
+
+                    <div class="service-row container-mini-row">
+                      <div class="service-info">
+                        <span class="service-title">Days</span>
+                        <span class="service-sub" id="coldRoomMinDaysHint">Min 14 days</span>
+                      </div>
+                      <div class="stepper-controls">
+                        <button type="button" class="stepper-btn" id="crDaysMinus" aria-label="Decrease days">−</button>
+                        <span id="crDaysVal" class="stepper-val tabular">14 d</span>
+                        <button type="button" class="stepper-btn" id="crDaysPlus" aria-label="Increase days">+</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="section-heading-row" style="margin-top: 4px;">
+                  <span class="section-label">WAREHOUSE HANDLING &amp; VALUE-ADDED SERVICES</span>
+                  <button type="button" id="clearColdRoomQtyBtn" class="inline-link">Clear qty</button>
+                </div>
+
+                <div class="service-list coldroom-items-list" id="coldRoomItemsList"></div>
               </div>
 
               <!-- SECTION 2B: CONTAINER RENTAL / PURCHASE (Product Price List Mode) -->
@@ -240,7 +311,7 @@
               </div>
 
               <!-- SECTION 3: ADDITIONAL SERVICES (DYNAMIC MANPOWER & ADD-ONS) -->
-              <div class="drawer-section">
+              <div class="drawer-section" id="additionalServicesSection">
                 <div class="section-heading-row">
                   <span class="section-label">ADDITIONAL SERVICES · MANPOWER &amp; ADD-ONS</span>
                   <button type="button" id="editServicesLink" class="inline-link">Edit / Add options</button>
@@ -310,7 +381,7 @@
                 <!-- Switches: Fuel & SST + Discount -->
                 <div class="compact-2-grid" style="margin-top: 12px;">
                   <div class="check-stack">
-                    <label class="inline-check">
+                    <label class="inline-check" id="fuelSurchargeWrap">
                       <input type="checkbox" id="fuelSurchargeCheck" checked />
                       <span>Fuel Surcharge (<strong id="fuelPctLabel">8%</strong>)</span>
                     </label>
@@ -521,6 +592,74 @@
                 <tbody id="rateCardVehiclesBody"></tbody>
               </table>
             </div>
+          </div>
+
+          <!-- Editable Cold Room Rental & Warehouse Handling Price List -->
+          <div class="card" id="coldRoomRateCardSection">
+            <div class="card-header">
+              <div>
+                <h2>❄️ Cold Room Rental &amp; Handling Price List</h2>
+                <p class="card-desc">Imported from your official Cold Room sheet (21 items). Edit any price, unit, or note — syncs immediately across Calculator &amp; Price List.</p>
+              </div>
+              <div class="header-actions">
+                <button type="button" id="addColdRoomItemBtn" class="btn-lala-primary sm">+ Add Cold Room Item</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="rate-table services-rate-table">
+                <thead>
+                  <tr>
+                    <th>Cold Room Item / Service</th>
+                    <th>Unit</th>
+                    <th>Price (RM · Tanpa SST)</th>
+                    <th>Notes / Minimums</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="rateCardColdRoomBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Editable Cold Truck Zone / Poskod Overrides -->
+          <div class="card" id="zoneOverridesRateCardSection">
+            <div class="card-header">
+              <div>
+                <h2>📍 Cold Truck Zone / Poskod Custom Overrides</h2>
+                <p class="card-desc">All 2,200+ official Shah Alam postcodes are pre-loaded. Search any postcode/bandar below to override its 1T / 3T / 5T price or add a new postcode.</p>
+              </div>
+            </div>
+
+            <form id="zoneOverrideForm" class="zone-override-form">
+              <label class="field">
+                <span>Poskod (5-digit)</span>
+                <input type="text" id="zoneOvPostcode" placeholder="e.g. 81930" maxlength="5" required />
+              </label>
+              <label class="field">
+                <span>Bandar</span>
+                <input type="text" id="zoneOvCity" placeholder="e.g. BANDAR PENAWAR" required />
+              </label>
+              <label class="field">
+                <span>Negeri</span>
+                <input type="text" id="zoneOvState" placeholder="e.g. JOHOR" required />
+              </label>
+              <label class="field">
+                <span>1 Tonne (RM)</span>
+                <input type="number" id="zoneOvP1" min="0" step="10" placeholder="1400" />
+              </label>
+              <label class="field">
+                <span>3 Tonne (RM)</span>
+                <input type="number" id="zoneOvP3" min="0" step="10" placeholder="1600" />
+              </label>
+              <label class="field">
+                <span>5 Tonne (RM)</span>
+                <input type="number" id="zoneOvP5" min="0" step="10" placeholder="1800" />
+              </label>
+              <button type="submit" class="btn-lala-primary sm" style="align-self:end;">Save Override</button>
+            </form>
+
+            <div id="zoneOverridesList" class="zone-overrides-list"></div>
           </div>
 
           <!-- Editable Container Rental & Purchase Price List -->
