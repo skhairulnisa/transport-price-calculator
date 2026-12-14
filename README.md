@@ -1,4 +1,4 @@
-# HaulRate — Transport & Container Price Calculator (MYR)
+# ColdTruck Express — Transport & Container Price Calculator (MYR)
 
 A Lalamove/Grab-style web application for calculating **lorry delivery** and **container rental / purchase** prices in **MYR (RM)** and **kilometers (km)**.
 

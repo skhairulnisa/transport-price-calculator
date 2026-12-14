@@ -82,7 +82,7 @@ export async function GET() {
   const token = process.env.GITHUB_ISSUES_TOKEN || '';
   const headers = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'HaulRate-Feedback-App',
+    'User-Agent': 'ColdTruck-Express-Feedback-App',
     'X-GitHub-Api-Version': '2022-11-28',
   };
   if (token) {
@@ -177,7 +177,7 @@ export async function POST(request) {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
         'Content-Type': 'application/json',
-        'User-Agent': 'HaulRate-Feedback-App',
+        'User-Agent': 'ColdTruck-Express-Feedback-App',
         'X-GitHub-Api-Version': '2022-11-28',
       },
       body: JSON.stringify({

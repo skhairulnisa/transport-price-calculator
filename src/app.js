@@ -1056,7 +1056,7 @@ function syncQuickPerKmControl() {
 
 function renderDynamicRuleLabels() {
   const r = rateCard.rules;
-  dom.brandCompanyName.textContent = rateCard.company.name || 'HaulRate';
+  dom.brandCompanyName.textContent = rateCard.company.name || 'ColdTruck Express';
   dom.extraStopFeeHint.textContent = `+${formatRM(r.extraStopFee)} / extra drop`;
   dom.expressTierMeta.textContent = `Express (+${r.expressSurchargePercent}%)`;
   dom.urgentTierMeta.textContent = `Night Urgent (+${r.urgentNightSurchargePercent}%)`;
@@ -1342,7 +1342,7 @@ function buildPriceListWhatsAppText() {
   const minMos = cRules.minRentalMonths ?? 6;
   const billingSuffix = cRules.rentalBillingMode === 'per-term' ? `/ ${minMos} mos` : '/ month';
   const lines = [
-    `*${co.name || 'HaulRate'} — Official Price List (MYR)*`,
+    `*${co.name || 'ColdTruck Express'} — Official Price List (MYR)*`,
     '',
     `*Container Rental (Minimum ${minMos} months)*`,
     ...(rateCard.containers || []).map(
@@ -1388,7 +1388,7 @@ function renderPriceListTab() {
   const vehicles = rateCard.vehicles || [];
   const services = rateCard.services || [];
 
-  dom.priceListCompanyTitle.textContent = `${co.name || 'HaulRate'} — Product & Transport Price List`;
+  dom.priceListCompanyTitle.textContent = `${co.name || 'ColdTruck Express'} — Product & Transport Price List`;
 
   dom.priceListContent.innerHTML = `
     <div class="pricelist-grid-2">
@@ -2004,7 +2004,7 @@ function openAuthModal({ mode = 'signin', invite = null } = {}) {
   } else {
     dom.authModalBadge.className = 'role-badge role-owner';
     dom.authModalBadge.textContent = '☁ Supabase Cloud Account';
-    dom.authModalTitle.textContent = 'Sign in to HaulRate';
+    dom.authModalTitle.textContent = 'Sign in to ColdTruck Express';
     dom.authModalDesc.innerHTML =
       'Sign in to edit your live Rate Card, view shared Saved Quotes, and invite team members across devices. The first account created automatically becomes <strong>Owner / Admin</strong>.';
   }
@@ -3149,7 +3149,7 @@ function bindEvents() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `haulrate-price-list-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `coldtruck-express-price-list-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast('Exported rate card JSON');

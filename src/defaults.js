@@ -1,9 +1,9 @@
 export const DEFAULT_COMPANY = {
-  name: 'HaulRate',
+  name: 'ColdTruck Express',
   phone: '+60 12-345 6789',
-  email: 'quotes@haulrate.my',
+  email: 'quotes@coldtruckexpress.my',
   regNo: '202601012345',
-  quotePrefix: 'HRQ',
+  quotePrefix: 'CTE',
 };
 
 // Lorry-only fleet lineup (MYR & km)

@@ -51,7 +51,7 @@ function createDefaultAccessState() {
       {
         id: ownerId,
         name: 'Business Owner',
-        contact: 'admin@haulrate.my',
+        contact: 'admin@coldtruckexpress.my',
         role: 'owner',
         status: 'active',
         invitedAt: new Date().toISOString(),
@@ -114,7 +114,7 @@ export function generateInviteCode() {
   return out;
 }
 
-export function buildInviteUrl(member, companyName = 'HaulRate', publicBaseUrl = '') {
+export function buildInviteUrl(member, companyName = 'ColdTruck Express', publicBaseUrl = '') {
   const payload = {
     name: member.name,
     email: member.email || member.contact,

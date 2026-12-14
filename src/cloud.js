@@ -1,12 +1,12 @@
 /**
- * Supabase Cloud Sync & Auth client for HaulRate.
+ * Supabase Cloud Sync & Auth client for ColdTruck Express.
  * Uses the official publishable key (safe for browser clients; protected by Postgres RLS).
  */
 
 export const SUPABASE_URL = 'https://wvxombfjttduzlxjlgwy.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY =
   'sb_publishable_uGvXUTSh_xMkxDvShNG7eQ_DFk2-Pyu';
-export const PUBLIC_APP_URL = 'https://haulrate-calculator.vercel.app/';
+export const PUBLIC_APP_URL = 'https://coldtruck-express.vercel.app/';
 
 let clientInstance = null;
 

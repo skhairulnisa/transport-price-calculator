@@ -864,7 +864,7 @@ export function buildWhatsAppSummary(input, quote, company, quoteNumber = '') {
   const destination = input.destination?.trim() || 'Final Destination';
 
   const lines = [
-    `*${company?.name || 'HaulRate'} — ${quote.mode === 'container' ? 'Container Quotation' : 'Transport Quotation'}*`,
+    `*${company?.name || 'ColdTruck Express'} — ${quote.mode === 'container' ? 'Container Quotation' : 'Transport Quotation'}*`,
   ];
   if (quoteNumber) lines.push(`Quote Ref: ${quoteNumber}`);
   if (input.customerName?.trim()) lines.push(`Client: ${input.customerName.trim()}`);
