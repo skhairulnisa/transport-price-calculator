@@ -3251,8 +3251,136 @@ body {
   font-size: 0.78rem;
 }
 
+/* INLINE EDIT MODE FOR PRICE LIST */
+.btn-edit-toggle {
+  border: 1.5px solid var(--orange);
+  background: var(--orange-soft);
+  color: var(--orange-hover);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 7px 13px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.btn-edit-toggle:hover {
+  background: var(--orange);
+  color: #fff;
+}
+
+.btn-edit-toggle.active {
+  background: var(--emerald);
+  border-color: var(--emerald);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(5, 150, 105, 0.28);
+}
+
+.pl-edit-banner {
+  background: var(--emerald-soft);
+  border: 1px solid #6ee7b7;
+  color: #065f46;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  font-size: 0.82rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pl-inline-input,
+.pl-inline-num {
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 0.82rem;
+  color: var(--ink);
+  background: #fff;
+  width: 100%;
+}
+
+.pl-inline-num {
+  width: 96px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  border-color: var(--orange-border);
+  background: #fffaf7;
+}
+
+.pl-inline-input:focus,
+.pl-inline-num:focus {
+  outline: none;
+  border-color: var(--orange);
+  box-shadow: 0 0 0 3px rgba(241, 102, 34, 0.14);
+}
+
+.pl-rm-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.pl-rm-input-wrap span {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.pl-add-zone-bar {
+  display: grid;
+  grid-template-columns: 95px 1.2fr 1fr 90px 90px 90px auto;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border: 1px dashed var(--orange-border);
+  border-radius: 10px;
+  margin-bottom: 12px;
+  align-items: end;
+}
+
+.pl-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.pl-mini-btn {
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pl-mini-btn:hover {
+  border-color: var(--orange);
+  color: var(--orange-hover);
+  background: var(--orange-soft);
+}
+
+.pl-mini-btn.danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
 @media (max-width: 960px) {
-  .zone-override-form {
+  .zone-override-form,
+  .pl-add-zone-bar {
     grid-template-columns: repeat(2, 1fr);
   }
 }

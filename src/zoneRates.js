@@ -636,21 +636,22 @@ export function getAllZoneRateRows(overrides = []) {
     return cachedFlatRows;
   }
 
-  const ovMap = new Map();
+  const exactMap = new Map();
+  const postcodeFallbackMap = new Map();
   const extraRows = [];
   for (const rawOv of overrides) {
     const ov = normalizeOverrideRow(rawOv);
     if (!ov) continue;
-    const key = `${ov.postcode}|${ov.city}`;
-    ovMap.set(key, ov);
-    ovMap.set(ov.postcode, ov);
+    exactMap.set(`${ov.postcode}|${ov.city}`, ov);
+    postcodeFallbackMap.set(ov.postcode, ov);
   }
 
-  const matchedCodes = new Set();
+  const matchedKeys = new Set();
   const merged = cachedFlatRows.map((row) => {
-    const exact = ovMap.get(`${row.postcode}|${row.city}`) || ovMap.get(row.postcode);
+    const key = `${row.postcode}|${row.city}`;
+    const exact = exactMap.get(key);
     if (exact) {
-      matchedCodes.add(exact.postcode);
+      matchedKeys.add(key);
       return {
         ...row,
         state: exact.state || row.state,
@@ -667,7 +668,7 @@ export function getAllZoneRateRows(overrides = []) {
 
   for (const rawOv of overrides) {
     const ov = normalizeOverrideRow(rawOv);
-    if (ov && !matchedCodes.has(ov.postcode)) {
+    if (ov && !matchedKeys.has(`${ov.postcode}|${ov.city}`)) {
       extraRows.push(ov);
     }
   }
