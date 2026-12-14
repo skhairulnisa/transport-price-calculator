@@ -234,6 +234,99 @@ body {
   border-radius: 8px;
 }
 
+/* ==================== FEEDBACK / GITHUB ISSUES TAB ==================== */
+.feedback-textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.86rem;
+  color: var(--ink);
+  background: #fff;
+  resize: vertical;
+  min-height: 96px;
+}
+
+.feedback-textarea:focus {
+  outline: none;
+  border-color: var(--orange);
+  box-shadow: 0 0 0 3px rgba(241, 102, 34, 0.12);
+}
+
+.feedback-submit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.feedback-mode-hint {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.issues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+.issue-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-decoration: none;
+  color: inherit;
+  background: #fff;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.issue-card:hover {
+  border-color: var(--orange-border);
+  background: #fffaf7;
+}
+
+.issue-card-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.issue-title-line {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.issue-meta-line {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.issue-label-chip {
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--orange-soft);
+  color: var(--orange-hover);
+  border: 1px solid var(--orange-border);
+}
+
 .user-pill {
   border: 1px solid var(--border);
   background: var(--bg-subtle);

@@ -49,6 +49,9 @@
             <span>Team &amp; Access</span>
             <span class="tab-badge" id="teamMembersCount">1</span>
           </button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="feedback" id="feedbackTabBtn">
+            <span>Feedback</span>
+          </button>
         </nav>
 
         <div class="user-switcher-wrap">
@@ -800,6 +803,87 @@
                 </thead>
                 <tbody id="teamMembersTableBody"></tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 6: FEEDBACK, IMPROVEMENTS & COMPLAINTS (GITHUB ISSUES) ==================== -->
+      <section id="tab-feedback" class="tab-panel no-print" role="tabpanel">
+        <div class="page-wrap">
+          <div class="access-top-grid">
+            <!-- Submit Improvement / Complaint Form -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Improvements &amp; Complaints</h2>
+                  <p class="card-desc">Submit an improvement idea, bug, or complaint — creates an issue directly in <strong>skhairulnisa/transport-price-calculator</strong>.</p>
+                </div>
+              </div>
+
+              <form id="feedbackForm" class="invite-form">
+                <div class="field">
+                  <span>Category</span>
+                  <div class="tier-pills" id="feedbackTypePills">
+                    <button type="button" class="tier-pill active" data-fb-type="improvement">💡 Improvement</button>
+                    <button type="button" class="tier-pill" data-fb-type="complaint">⚠️ Complaint / Bug</button>
+                    <button type="button" class="tier-pill" data-fb-type="pricing">💰 Pricing Request</button>
+                  </div>
+                </div>
+
+                <label class="field">
+                  <span>Subject / Title</span>
+                  <input type="text" id="feedbackTitleInput" placeholder="e.g. Add 20ft Reefer option or Fix highway toll estimate" required maxlength="160" />
+                </label>
+
+                <label class="field">
+                  <span>Details (What happened or what should we improve?)</span>
+                  <textarea id="feedbackDescInput" class="feedback-textarea" rows="4" placeholder="Describe the issue, route, or improvement idea clearly..." required maxlength="4000"></textarea>
+                </label>
+
+                <div class="compact-3-grid">
+                  <label class="field">
+                    <span>Priority</span>
+                    <select id="feedbackPrioritySelect">
+                      <option value="Low">Low</option>
+                      <option value="Medium" selected>Medium</option>
+                      <option value="High">High / Urgent</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Your Name</span>
+                    <input type="text" id="feedbackNameInput" placeholder="Staff / Customer name" />
+                  </label>
+                  <label class="field">
+                    <span>Email / WhatsApp</span>
+                    <input type="text" id="feedbackContactInput" placeholder="For follow-up" />
+                  </label>
+                </div>
+
+                <div class="feedback-submit-row">
+                  <button type="submit" id="feedbackSubmitBtn" class="btn-lala-primary">Submit to GitHub Issues</button>
+                  <span class="feedback-mode-hint" id="feedbackApiStatusHint">Connected to GitHub repo</span>
+                </div>
+              </form>
+
+              <div id="feedbackResultBox" class="latest-invite-box hidden"></div>
+            </div>
+
+            <!-- Live GitHub Issues Tracker -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Recent GitHub Issues</h2>
+                  <p class="card-desc">Live tracker from your GitHub repository.</p>
+                </div>
+                <div class="header-actions">
+                  <button type="button" id="refreshIssuesBtn" class="btn-ghost-sm">↻ Refresh</button>
+                  <a href="https://github.com/skhairulnisa/transport-price-calculator/issues" target="_blank" rel="noopener noreferrer" class="btn-ghost-sm" style="text-decoration:none;">Open GitHub ↗</a>
+                </div>
+              </div>
+              <div id="githubIssuesList" class="issues-list">
+                <div class="empty-state">Loading issues from GitHub…</div>
+              </div>
             </div>
           </div>
         </div>

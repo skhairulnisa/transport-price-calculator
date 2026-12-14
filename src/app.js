@@ -124,6 +124,8 @@ let cloudTeamMembers = [];    // rows from public.team_members (loaded for Owner
 let previewMemberOverride = null; // local UI preview when Owner clicks "Preview As"
 let authModalMode = 'signin'; // 'signin' | 'signup'
 let cloudRateSaveTimer = null;
+let feedbackType = 'improvement'; // 'improvement' | 'complaint' | 'pricing'
+const GITHUB_REPO = 'skhairulnisa/transport-price-calculator';
 
 // Autocomplete controller state
 let activeAutocomplete = {
@@ -321,6 +323,20 @@ const dom = {
   authSuccessMsg: document.getElementById('authSuccessMsg'),
   authSubmitBtn: document.getElementById('authSubmitBtn'),
 
+  // Feedback & GitHub Issues Tab
+  feedbackForm: document.getElementById('feedbackForm'),
+  feedbackTypeBtns: document.querySelectorAll('[data-fb-type]'),
+  feedbackTitleInput: document.getElementById('feedbackTitleInput'),
+  feedbackDescInput: document.getElementById('feedbackDescInput'),
+  feedbackPrioritySelect: document.getElementById('feedbackPrioritySelect'),
+  feedbackNameInput: document.getElementById('feedbackNameInput'),
+  feedbackContactInput: document.getElementById('feedbackContactInput'),
+  feedbackSubmitBtn: document.getElementById('feedbackSubmitBtn'),
+  feedbackApiStatusHint: document.getElementById('feedbackApiStatusHint'),
+  feedbackResultBox: document.getElementById('feedbackResultBox'),
+  refreshIssuesBtn: document.getElementById('refreshIssuesBtn'),
+  githubIssuesList: document.getElementById('githubIssuesList'),
+
   // Print & Toast
   printQuotationSheet: document.getElementById('printQuotationSheet'),
   toast: document.getElementById('toast'),
@@ -363,6 +379,10 @@ function switchTab(tabId) {
   }
   if (tabId === 'pricelist') {
     renderPriceListTab();
+  }
+  if (tabId === 'feedback') {
+    prefillFeedbackReporter();
+    loadGithubIssues();
   }
 }
 
@@ -1957,6 +1977,122 @@ function checkIncomingInviteHash() {
   openAuthModal({ mode: 'signup', invite });
 }
 
+// ==================== FEEDBACK & GITHUB ISSUES ====================
+function prefillFeedbackReporter() {
+  if (currentMembership) {
+    if (!dom.feedbackNameInput.value.trim()) {
+      dom.feedbackNameInput.value = currentMembership.name || '';
+    }
+    if (!dom.feedbackContactInput.value.trim()) {
+      dom.feedbackContactInput.value = currentMembership.email || currentMembership.contact || '';
+    }
+  }
+}
+
+function buildFallbackGithubIssueUrl({ type, priority, title, description, reporterName, reporterContact }) {
+  const tagMap = {
+    improvement: { label: 'enhancement', tag: 'Improvement' },
+    complaint: { label: 'bug', tag: 'Complaint / Bug' },
+    pricing: { label: 'pricing', tag: 'Pricing Request' },
+  };
+  const meta = tagMap[type] || tagMap.improvement;
+  const issueTitle = `[${meta.tag}] ${title}`;
+  const issueBody = [
+    `### ${meta.tag}`,
+    '',
+    description,
+    '',
+    '---',
+    `**Priority:** ${priority}`,
+    `**Submitted by:** ${reporterName || 'Anonymous'}`,
+    `**Contact / Email:** ${reporterContact || 'Not provided'}`,
+    `**Submitted from:** ${window.location.href}`,
+  ].join('\n');
+  const params = new URLSearchParams({
+    title: issueTitle,
+    body: issueBody,
+    labels: meta.label,
+  });
+  return `https://github.com/${GITHUB_REPO}/issues/new?${params.toString()}`;
+}
+
+async function loadGithubIssues() {
+  dom.githubIssuesList.innerHTML = `<div class="empty-state">Loading issues from GitHub…</div>`;
+  let issues = [];
+  let directApiEnabled = false;
+
+  try {
+    const res = await fetch('/api/github-issue');
+    if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+      const data = await res.json();
+      issues = Array.isArray(data.issues) ? data.issues : [];
+      directApiEnabled = Boolean(data.directApiEnabled);
+    } else {
+      throw new Error('Fallback to public GitHub API');
+    }
+  } catch {
+    try {
+      const pubRes = await fetch(
+        `https://api.github.com/repos/${GITHUB_REPO}/issues?state=all&per_page=15`,
+        { headers: { Accept: 'application/vnd.github+json' } }
+      );
+      if (pubRes.ok) {
+        const raw = await pubRes.json();
+        issues = (Array.isArray(raw) ? raw : [])
+          .filter((i) => !i.pull_request)
+          .map((i) => ({
+            number: i.number,
+            title: i.title,
+            state: i.state,
+            url: i.html_url,
+            createdAt: i.created_at,
+            labels: (i.labels || []).map((l) => (typeof l === 'string' ? l : l.name)),
+          }));
+      }
+    } catch {
+      issues = [];
+    }
+  }
+
+  dom.feedbackApiStatusHint.textContent = directApiEnabled
+    ? '✓ Direct 1-click GitHub Issue creation active'
+    : 'Opens pre-filled GitHub Issue (or add GITHUB_ISSUES_TOKEN in Vercel for 1-click auto-post)';
+
+  if (issues.length === 0) {
+    dom.githubIssuesList.innerHTML = `
+      <div class="empty-state">
+        <strong>No GitHub issues yet.</strong>
+        <p>Submit an improvement or complaint on the left and it will appear here!</p>
+      </div>
+    `;
+    return;
+  }
+
+  dom.githubIssuesList.innerHTML = issues
+    .map((issue) => {
+      const dateStr = new Date(issue.createdAt).toLocaleDateString('en-MY', {
+        dateStyle: 'medium',
+      });
+      const statusCls = issue.state === 'open' ? 'status-active' : 'status-invited';
+      const labelsHtml = (issue.labels || [])
+        .map((l) => `<span class="issue-label-chip">${escapeHtml(l)}</span>`)
+        .join('');
+      return `
+        <a class="issue-card" href="${escapeHtml(issue.url)}" target="_blank" rel="noopener noreferrer">
+          <div class="issue-card-left">
+            <span class="issue-title-line">#${issue.number} · ${escapeHtml(issue.title)}</span>
+            <div class="issue-meta-line">
+              <span>${escapeHtml(dateStr)}</span>
+              ${labelsHtml}
+            </div>
+          </div>
+          <span class="status-pill ${statusCls}">${escapeHtml(issue.state)}</span>
+        </a>
+      `;
+    })
+    .join('');
+}
+
 // ==================== SAVED QUOTES TAB ====================
 function renderSavedQuotes() {
   dom.savedQuotesCount.textContent = String(savedQuotes.length);
@@ -3214,6 +3350,91 @@ function bindEvents() {
       } catch (err) {
         showToast(`Remove failed: ${err?.message}`);
       }
+    }
+  });
+
+  // ==================== FEEDBACK & GITHUB ISSUES EVENTS ====================
+  dom.feedbackTypeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      feedbackType = btn.dataset.fbType;
+      dom.feedbackTypeBtns.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  dom.refreshIssuesBtn.addEventListener('click', () => loadGithubIssues());
+
+  dom.feedbackForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      type: feedbackType,
+      priority: dom.feedbackPrioritySelect.value,
+      title: dom.feedbackTitleInput.value.trim(),
+      description: dom.feedbackDescInput.value.trim(),
+      reporterName: dom.feedbackNameInput.value.trim() || currentMembership?.name || 'Anonymous',
+      reporterContact: dom.feedbackContactInput.value.trim() || currentMembership?.email || '',
+      pageUrl: window.location.href,
+    };
+
+    if (!payload.title || !payload.description) return;
+
+    dom.feedbackSubmitBtn.disabled = true;
+    dom.feedbackSubmitBtn.textContent = 'Submitting…';
+    dom.feedbackResultBox.classList.add('hidden');
+
+    try {
+      const res = await fetch('/api/github-issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const isJson = res.headers.get('content-type')?.includes('application/json');
+      const data = isJson ? await res.json() : null;
+
+      if (res.ok && data?.created) {
+        dom.feedbackResultBox.innerHTML = `
+          <div class="latest-invite-title">
+            ✅ Created GitHub Issue <strong>#${data.number}</strong>!
+          </div>
+          <div class="invite-link-row">
+            <a href="${escapeHtml(data.url)}" target="_blank" rel="noopener noreferrer" class="btn-lala-primary sm" style="text-decoration:none;">View Issue #${data.number} on GitHub ↗</a>
+          </div>
+        `;
+        dom.feedbackResultBox.classList.remove('hidden');
+        dom.feedbackTitleInput.value = '';
+        dom.feedbackDescInput.value = '';
+        showToast(`Created GitHub Issue #${data.number}!`);
+        loadGithubIssues();
+        return;
+      }
+
+      const fallbackUrl =
+        data?.prefillUrl || buildFallbackGithubIssueUrl(payload);
+      dom.feedbackResultBox.innerHTML = `
+        <div class="latest-invite-title">
+          <strong>Almost ready for 1-click auto-submit:</strong> Your formatted GitHub issue is ready below.
+          ${data?.needsToken ? '<br><small style="color:var(--ink-secondary);">Owner tip: Add <code>GITHUB_ISSUES_TOKEN</code> in Vercel Environment Variables to post automatically without opening GitHub.</small>' : ''}
+        </div>
+        <div class="invite-link-row">
+          <a href="${escapeHtml(fallbackUrl)}" target="_blank" rel="noopener noreferrer" class="btn-lala-primary sm" style="text-decoration:none;">Open &amp; Create Issue on GitHub ↗</a>
+        </div>
+      `;
+      dom.feedbackResultBox.classList.remove('hidden');
+      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+      showToast('Opened pre-filled GitHub Issue');
+    } catch {
+      const fallbackUrl = buildFallbackGithubIssueUrl(payload);
+      dom.feedbackResultBox.innerHTML = `
+        <div class="latest-invite-title">Ready to post on GitHub:</div>
+        <div class="invite-link-row">
+          <a href="${escapeHtml(fallbackUrl)}" target="_blank" rel="noopener noreferrer" class="btn-lala-primary sm" style="text-decoration:none;">Open &amp; Create Issue on GitHub ↗</a>
+        </div>
+      `;
+      dom.feedbackResultBox.classList.remove('hidden');
+      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+    } finally {
+      dom.feedbackSubmitBtn.disabled = false;
+      dom.feedbackSubmitBtn.textContent = 'Submit to GitHub Issues';
     }
   });
 }
