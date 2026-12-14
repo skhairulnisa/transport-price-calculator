@@ -25,14 +25,30 @@ import {
 import { InteractiveRouteMap } from './map.js';
 import {
   ROLES,
-  loadAccessState,
-  saveAccessState,
-  getCurrentUser,
   getUserPermissions,
   generateInviteCode,
   buildInviteUrl,
   parseInviteFromHash,
 } from './access.js';
+import {
+  PUBLIC_APP_URL,
+  isCloudAvailable,
+  getCloudSession,
+  onCloudAuthChange,
+  signUpCloud,
+  signInCloud,
+  signOutCloud,
+  fetchCloudRateCard,
+  saveCloudRateCard,
+  fetchMyCloudMembership,
+  fetchCloudTeamMembers,
+  inviteCloudMember,
+  updateCloudMember,
+  deleteCloudMember,
+  fetchCloudQuotes,
+  insertCloudQuote,
+  deleteCloudQuote,
+} from './cloud.js';
 import {
   loadRateCard,
   saveRateCard,
@@ -93,15 +109,21 @@ function createInitialCalcState() {
 
 let rateCard = loadRateCard();
 let savedQuotes = loadSavedQuotes();
-let accessState = loadAccessState();
 let calcState = createInitialCalcState();
 let lastComputedQuote = null;
 let lastRouteGeometry = null;
 let lastRealDurationMin = null;
 let distanceLookupToken = 0;
 let routeMap = null;
-let pendingIncomingInvite = null;
 let latestInvitedMember = null;
+
+// Cloud Auth & Team state
+let cloudSession = null;
+let currentMembership = null; // row from public.team_members for signed-in user
+let cloudTeamMembers = [];    // rows from public.team_members (loaded for Owner)
+let previewMemberOverride = null; // local UI preview when Owner clicks "Preview As"
+let authModalMode = 'signin'; // 'signin' | 'signup'
+let cloudRateSaveTimer = null;
 
 // Autocomplete controller state
 let activeAutocomplete = {
@@ -125,6 +147,9 @@ const dom = {
   accessTabBtn: document.getElementById('accessTabBtn'),
   savedQuotesCount: document.getElementById('savedQuotesCount'),
   teamMembersCount: document.getElementById('teamMembersCount'),
+  cloudStatusPill: document.getElementById('cloudStatusPill'),
+  openAuthBtn: document.getElementById('openAuthBtn'),
+  signOutBtn: document.getElementById('signOutBtn'),
   activeUserPill: document.getElementById('activeUserPill'),
   activeUserAvatar: document.getElementById('activeUserAvatar'),
   activeUserName: document.getElementById('activeUserName'),
@@ -270,6 +295,7 @@ const dom = {
   // Team & User Access Tab
   inviteMemberForm: document.getElementById('inviteMemberForm'),
   inviteNameInput: document.getElementById('inviteNameInput'),
+  inviteEmailInput: document.getElementById('inviteEmailInput'),
   inviteContactInput: document.getElementById('inviteContactInput'),
   inviteRoleSelect: document.getElementById('inviteRoleSelect'),
   latestInviteBox: document.getElementById('latestInviteBox'),
@@ -278,12 +304,22 @@ const dom = {
   copyInviteLinkBtn: document.getElementById('copyInviteLinkBtn'),
   copyInviteWaBtn: document.getElementById('copyInviteWaBtn'),
   teamMembersTableBody: document.getElementById('teamMembersTableBody'),
-  inviteModal: document.getElementById('inviteModal'),
-  inviteModalRoleBadge: document.getElementById('inviteModalRoleBadge'),
-  inviteModalTitle: document.getElementById('inviteModalTitle'),
-  inviteModalDesc: document.getElementById('inviteModalDesc'),
-  acceptInviteBtn: document.getElementById('acceptInviteBtn'),
-  dismissInviteBtn: document.getElementById('dismissInviteBtn'),
+
+  // Cloud Auth Modal
+  authModal: document.getElementById('authModal'),
+  authModalBadge: document.getElementById('authModalBadge'),
+  authModalTitle: document.getElementById('authModalTitle'),
+  authModalDesc: document.getElementById('authModalDesc'),
+  closeAuthModalBtn: document.getElementById('closeAuthModalBtn'),
+  authModeBtns: document.querySelectorAll('[data-auth-mode]'),
+  authForm: document.getElementById('authForm'),
+  authNameField: document.getElementById('authNameField'),
+  authNameInput: document.getElementById('authNameInput'),
+  authEmailInput: document.getElementById('authEmailInput'),
+  authPasswordInput: document.getElementById('authPasswordInput'),
+  authErrorMsg: document.getElementById('authErrorMsg'),
+  authSuccessMsg: document.getElementById('authSuccessMsg'),
+  authSubmitBtn: document.getElementById('authSubmitBtn'),
 
   // Print & Toast
   printQuotationSheet: document.getElementById('printQuotationSheet'),
@@ -1592,17 +1628,161 @@ function renderRateCardServices() {
   }
 }
 
+// ==================== CLOUD SYNC HELPERS ====================
+function setCloudStatus(state, label) {
+  dom.cloudStatusPill.className = `cloud-pill ${state}`;
+  dom.cloudStatusPill.textContent = label;
+}
+
+function getEffectiveUser() {
+  if (previewMemberOverride) return previewMemberOverride;
+  if (currentMembership) return currentMembership;
+  return {
+    id: 'guest',
+    name: 'Guest',
+    email: '',
+    role: 'viewer',
+    status: 'active',
+  };
+}
+
+function persistRateCardToStorageAndCloud() {
+  saveRateCard(rateCard);
+  if (!cloudSession || currentMembership?.role !== 'owner' || currentMembership?.status !== 'active') {
+    return;
+  }
+  setCloudStatus('saving', '☁ Saving…');
+  clearTimeout(cloudRateSaveTimer);
+  cloudRateSaveTimer = setTimeout(async () => {
+    const res = await saveCloudRateCard(rateCard, cloudSession?.user?.id);
+    if (res.ok) {
+      setCloudStatus('', '☁ Synced');
+    } else {
+      setCloudStatus('offline', '☁ Save failed');
+      showToast('Could not sync rate card to cloud (check Owner sign-in).');
+    }
+  }, 450);
+}
+
+async function syncFromCloudAfterAuth(session) {
+  cloudSession = session;
+  previewMemberOverride = null;
+
+  if (!session?.user) {
+    currentMembership = null;
+    cloudTeamMembers = [];
+    savedQuotes = loadSavedQuotes();
+    renderTeamAccessTab();
+    renderSavedQuotes();
+    applyUserPermissionsUI();
+    return;
+  }
+
+  setCloudStatus('saving', '☁ Syncing…');
+  currentMembership = await fetchMyCloudMembership(
+    session.user.id,
+    session.user.email
+  );
+
+  if (!currentMembership) {
+    currentMembership = {
+      id: session.user.id,
+      user_id: session.user.id,
+      email: session.user.email,
+      name: session.user.user_metadata?.full_name || session.user.email.split('@')[0],
+      role: 'viewer',
+      status: 'active',
+    };
+  }
+
+  if (currentMembership.status === 'suspended') {
+    showToast('Your account is currently suspended by the administrator.');
+  }
+
+  // Load shared cloud quotes if staff (owner / dispatcher)
+  if (
+    currentMembership.status === 'active' &&
+    (currentMembership.role === 'owner' || currentMembership.role === 'dispatcher')
+  ) {
+    const remoteQuotes = await fetchCloudQuotes();
+    if (Array.isArray(remoteQuotes)) {
+      savedQuotes = remoteQuotes;
+    }
+  }
+
+  // Load cloud team roster if owner
+  if (currentMembership.status === 'active' && currentMembership.role === 'owner') {
+    const remoteMembers = await fetchCloudTeamMembers();
+    if (Array.isArray(remoteMembers)) {
+      cloudTeamMembers = remoteMembers;
+    }
+  } else {
+    cloudTeamMembers = [];
+  }
+
+  setCloudStatus('', '☁ Synced');
+  renderTeamAccessTab();
+  renderSavedQuotes();
+  applyUserPermissionsUI();
+}
+
+async function loadInitialCloudRateCard() {
+  if (!isCloudAvailable()) {
+    setCloudStatus('offline', 'Local Mode');
+    return;
+  }
+  setCloudStatus('saving', '☁ Loading…');
+  const remoteCard = await fetchCloudRateCard();
+  if (remoteCard && remoteCard.vehicles?.length > 0) {
+    rateCard = {
+      company: { ...rateCard.company, ...(remoteCard.company || {}) },
+      vehicles: remoteCard.vehicles,
+      rules: { ...rateCard.rules, ...(remoteCard.rules || {}) },
+      services:
+        Array.isArray(remoteCard.services) && remoteCard.services.length > 0
+          ? remoteCard.services
+          : rateCard.services,
+      containers:
+        Array.isArray(remoteCard.containers) && remoteCard.containers.length > 0
+          ? remoteCard.containers
+          : rateCard.containers,
+      containerRules: {
+        ...(rateCard.containerRules || {}),
+        ...(remoteCard.containerRules || {}),
+      },
+    };
+    saveRateCard(rateCard);
+    renderRateCardTab();
+    renderDynamicRuleLabels();
+    recalculateAndRender();
+    setCloudStatus('', '☁ Synced');
+  } else {
+    setCloudStatus('', '☁ Connected');
+  }
+}
+
 // ==================== TEAM & ACCESS RENDERING ====================
 function applyUserPermissionsUI() {
-  const user = getCurrentUser(accessState);
-  const perms = getUserPermissions(user);
-  const roleDef = ROLES[user.role] || ROLES.viewer;
+  const effective = getEffectiveUser();
+  const perms = getUserPermissions(effective);
+  const roleDef = ROLES[effective.role] || ROLES.viewer;
+  const isSignedIn = Boolean(cloudSession?.user);
 
-  dom.activeUserName.textContent = user.name;
-  dom.activeUserRole.textContent = roleDef.label;
-  dom.activeUserAvatar.textContent = (user.name || 'U').trim().charAt(0).toUpperCase();
+  dom.openAuthBtn.classList.toggle('hidden', isSignedIn);
+  dom.activeUserPill.classList.toggle('hidden', !isSignedIn);
+  dom.signOutBtn.classList.toggle('hidden', !isSignedIn);
 
-  dom.returnOwnerBtn.classList.toggle('hidden', user.role === 'owner');
+  if (isSignedIn) {
+    dom.activeUserName.textContent = effective.name || effective.email || 'User';
+    dom.activeUserRole.textContent =
+      effective.status === 'suspended' ? 'Suspended' : roleDef.label;
+    dom.activeUserAvatar.textContent = (effective.name || effective.email || 'U')
+      .trim()
+      .charAt(0)
+      .toUpperCase();
+  }
+
+  dom.returnOwnerBtn.classList.toggle('hidden', !previewMemberOverride);
   dom.ratesTabBtn.classList.toggle('hidden', !perms.canEditRates);
   dom.quotesTabBtn.classList.toggle('hidden', !perms.canSaveQuotes);
   dom.accessTabBtn.classList.toggle('hidden', !perms.canManageTeam);
@@ -1626,13 +1806,24 @@ function applyUserPermissionsUI() {
 }
 
 function renderTeamAccessTab() {
-  dom.teamMembersCount.textContent = String(accessState.members.length);
-  const currentUser = getCurrentUser(accessState);
+  dom.teamMembersCount.textContent = String(cloudTeamMembers.length || 1);
+  const myUid = cloudSession?.user?.id;
 
-  dom.teamMembersTableBody.innerHTML = accessState.members
+  if (cloudTeamMembers.length === 0) {
+    dom.teamMembersTableBody.innerHTML = `
+      <tr>
+        <td colspan="5" style="text-align:center;color:var(--ink-muted);padding:18px;">
+          Sign in as Owner to manage team members and cloud invites.
+        </td>
+      </tr>
+    `;
+    applyUserPermissionsUI();
+    return;
+  }
+
+  dom.teamMembersTableBody.innerHTML = cloudTeamMembers
     .map((m) => {
-      const isCurrent = m.id === currentUser.id;
-      const isPrimaryOwner = m.id === 'usr-owner-1';
+      const isMe = Boolean(myUid && m.user_id === myUid);
       const statusClass =
         m.status === 'active'
           ? 'status-active'
@@ -1650,25 +1841,25 @@ function renderTeamAccessTab() {
         <tr>
           <td>
             <div class="access-member-cell">
-              <strong>${escapeHtml(m.name)} ${isCurrent ? '<span class="role-badge role-owner" style="margin-left:4px;">You</span>' : ''}</strong>
-              <small>${escapeHtml(m.contact)}</small>
+              <strong>${escapeHtml(m.name)} ${isMe ? '<span class="role-badge role-owner" style="margin-left:4px;">You</span>' : ''}</strong>
+              <small>${escapeHtml(m.email)}${m.contact && m.contact !== m.email ? ` · ${escapeHtml(m.contact)}` : ''}</small>
             </div>
           </td>
           <td>
-            <select data-member-role="${escapeHtml(m.id)}" ${isPrimaryOwner ? 'disabled' : ''}>
+            <select data-member-role="${escapeHtml(m.id)}" ${isMe ? 'disabled' : ''}>
               <option value="owner" ${m.role === 'owner' ? 'selected' : ''}>Owner / Admin</option>
               <option value="dispatcher" ${m.role === 'dispatcher' ? 'selected' : ''}>Dispatcher / Sales</option>
               <option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>Customer / Viewer</option>
             </select>
           </td>
           <td><span class="status-pill ${statusClass}">${statusLabel}</span></td>
-          <td><span class="invite-code-tag">${escapeHtml(m.inviteCode || '—')}</span></td>
+          <td><span class="invite-code-tag">${escapeHtml(m.invite_code || '—')}</span></td>
           <td>
             <div class="access-actions-cell">
-              ${!isPrimaryOwner ? `<button type="button" class="btn-ghost-sm" data-member-copy-link="${escapeHtml(m.id)}">Copy Invite</button>` : ''}
-              ${!isCurrent ? `<button type="button" class="btn-ghost-sm" data-member-preview="${escapeHtml(m.id)}">Preview As</button>` : ''}
-              ${!isPrimaryOwner ? `<button type="button" class="btn-ghost-sm" data-member-toggle="${escapeHtml(m.id)}">${m.status === 'suspended' ? 'Activate' : 'Suspend'}</button>` : ''}
-              ${!isPrimaryOwner ? `<button type="button" class="btn-danger-ghost" data-member-remove="${escapeHtml(m.id)}">Remove</button>` : ''}
+              ${!isMe ? `<button type="button" class="btn-ghost-sm" data-member-copy-link="${escapeHtml(m.id)}">Copy Invite</button>` : ''}
+              ${!isMe ? `<button type="button" class="btn-ghost-sm" data-member-preview="${escapeHtml(m.id)}">Preview As</button>` : ''}
+              ${!isMe ? `<button type="button" class="btn-ghost-sm" data-member-toggle="${escapeHtml(m.id)}">${m.status === 'suspended' ? 'Activate' : 'Suspend'}</button>` : ''}
+              ${!isMe ? `<button type="button" class="btn-danger-ghost" data-member-remove="${escapeHtml(m.id)}">Remove</button>` : ''}
             </div>
           </td>
         </tr>
@@ -1679,16 +1870,42 @@ function renderTeamAccessTab() {
   applyUserPermissionsUI();
 }
 
+function setAuthModalMode(mode) {
+  authModalMode = mode;
+  dom.authModeBtns.forEach((b) =>
+    b.classList.toggle('active', b.dataset.authMode === mode)
+  );
+  dom.authNameField.classList.toggle('hidden', mode !== 'signup');
+  dom.authSubmitBtn.textContent = mode === 'signup' ? 'Create Account' : 'Sign In';
+  dom.authErrorMsg.classList.add('hidden');
+  dom.authSuccessMsg.classList.add('hidden');
+}
+
+function openAuthModal({ mode = 'signin', invite = null } = {}) {
+  setAuthModalMode(mode);
+  if (invite) {
+    const roleDef = ROLES[invite.role] || ROLES.viewer;
+    dom.authModalBadge.className = `role-badge ${roleDef.badgeClass}`;
+    dom.authModalBadge.textContent = `Invited as ${roleDef.label}`;
+    dom.authModalTitle.textContent = `Welcome, ${invite.name}!`;
+    dom.authModalDesc.textContent = `Create a password below to activate your ${roleDef.label} access for ${invite.company || rateCard.company.name} (or switch to Sign In if you already registered).`;
+    dom.authNameInput.value = invite.name || '';
+    dom.authEmailInput.value = invite.email || '';
+  } else {
+    dom.authModalBadge.className = 'role-badge role-owner';
+    dom.authModalBadge.textContent = '☁ Supabase Cloud Account';
+    dom.authModalTitle.textContent = 'Sign in to HaulRate';
+    dom.authModalDesc.innerHTML =
+      'Sign in to edit your live Rate Card, view shared Saved Quotes, and invite team members across devices. The first account created automatically becomes <strong>Owner / Admin</strong>.';
+  }
+  dom.authPasswordInput.value = '';
+  dom.authModal.classList.remove('hidden');
+}
+
 function checkIncomingInviteHash() {
   const invite = parseInviteFromHash();
   if (!invite) return;
-  pendingIncomingInvite = invite;
-  const roleDef = ROLES[invite.role] || ROLES.viewer;
-  dom.inviteModalRoleBadge.className = `role-badge ${roleDef.badgeClass}`;
-  dom.inviteModalRoleBadge.textContent = roleDef.label;
-  dom.inviteModalTitle.textContent = `Welcome, ${invite.name}!`;
-  dom.inviteModalDesc.textContent = `You have been invited to ${invite.company || rateCard.company.name} with ${roleDef.label} access (${roleDef.description})`;
-  dom.inviteModal.classList.remove('hidden');
+  openAuthModal({ mode: 'signup', invite });
 }
 
 // ==================== SAVED QUOTES TAB ====================
@@ -2259,7 +2476,7 @@ function bindEvents() {
     const vehicle = rateCard.vehicles.find((v) => v.id === calcState.vehicleId);
     if (!vehicle) return;
     vehicle.perKmRate = sanitizePositive(e.target.value);
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardTab();
     recalculateAndRender();
   });
@@ -2400,17 +2617,34 @@ function bindEvents() {
   });
 
   // Footer Actions
-  dom.saveQuoteBtn.addEventListener('click', () => {
+  dom.saveQuoteBtn.addEventListener('click', async () => {
     const quote = lastComputedQuote || getActiveQuote(calcState);
     const quoteNumber = nextQuoteNumber(rateCard.company.quotePrefix);
-    savedQuotes.unshift({
-      id: `q-${Date.now()}`,
+    const payload = {
       quoteNumber,
-      createdAt: new Date().toISOString(),
       vehicleName: quote.vehicle.name,
       totalTripKm: quote.totalTripKm,
       grandTotal: quote.amounts.grandTotal,
       input: JSON.parse(JSON.stringify(calcState)),
+      createdByName: currentMembership?.name || '',
+    };
+
+    if (cloudSession && (currentMembership?.role === 'owner' || currentMembership?.role === 'dispatcher')) {
+      try {
+        const saved = await insertCloudQuote(payload);
+        savedQuotes.unshift(saved);
+        renderSavedQuotes();
+        showToast(`☁ Saved ${quoteNumber} to cloud`);
+        return;
+      } catch (err) {
+        showToast(`Cloud save error: ${err?.message || 'saved locally instead'}`);
+      }
+    }
+
+    savedQuotes.unshift({
+      id: `q-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      ...payload,
     });
     saveQuotesList(savedQuotes);
     renderSavedQuotes();
@@ -2442,14 +2676,14 @@ function bindEvents() {
     const val = field === 'name' ? e.target.value : sanitizePositive(e.target.value);
     rateCard.vehicles[idx][field] = val;
     if (field === 'name') rateCard.vehicles[idx].shortName = val.slice(0, 14);
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     recalculateAndRender();
   });
   dom.rateCardVehiclesBody.addEventListener('click', (e) => {
     const delBtn = e.target.closest('[data-v-delete]');
     if (!delBtn || rateCard.vehicles.length <= 1) return;
     const removed = rateCard.vehicles.splice(Number(delBtn.dataset.vDelete), 1)[0];
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardTab();
     recalculateAndRender();
     showToast(`Removed ${removed.name}`);
@@ -2470,7 +2704,7 @@ function bindEvents() {
       extraPalletFee: 70,
       iconType: 'lorry-5t',
     });
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardTab();
     recalculateAndRender();
     showToast('Added new lorry size');
@@ -2488,7 +2722,7 @@ function bindEvents() {
       purchasePrice: 38000,
       kvTransportFee: 5000,
     });
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardContainers();
     recalculateAndRender();
     showToast('Added new container item');
@@ -2503,14 +2737,14 @@ function bindEvents() {
     } else {
       rateCard.containers[idx][field] = sanitizePositive(e.target.value);
     }
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     recalculateAndRender();
   });
   dom.rateCardContainersBody.addEventListener('click', (e) => {
     const delBtn = e.target.closest('[data-c-delete]');
     if (!delBtn || !rateCard.containers || rateCard.containers.length <= 1) return;
     const [removed] = rateCard.containers.splice(Number(delBtn.dataset.cDelete), 1);
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardContainers();
     recalculateAndRender();
     showToast(`Removed "${removed?.name || 'container'}"`);
@@ -2527,7 +2761,7 @@ function bindEvents() {
           b.classList.toggle('active', b.dataset.billingMode === calcState.rentalBillingMode)
         );
       }
-      saveRateCard(rateCard);
+      persistRateCardToStorageAndCloud();
       recalculateAndRender();
     };
     input.addEventListener('input', handler);
@@ -2546,7 +2780,7 @@ function bindEvents() {
       unit: 'unit',
       step: 1,
     });
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardServices();
     recalculateAndRender();
     showToast('Added new custom add-on option');
@@ -2559,7 +2793,7 @@ function bindEvents() {
     if (!preset) return;
     if (!Array.isArray(rateCard.services)) rateCard.services = [];
     rateCard.services.push({ ...preset });
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardServices();
     recalculateAndRender();
     showToast(`Added "${preset.name}" to calculator`);
@@ -2570,7 +2804,7 @@ function bindEvents() {
     if (!Number.isInteger(idx) || !field || !rateCard.services?.[idx]) return;
     rateCard.services[idx][field] =
       field === 'rate' ? sanitizePositive(e.target.value) : e.target.value;
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     recalculateAndRender();
   });
   dom.rateCardServicesBody.addEventListener('change', (e) => {
@@ -2585,7 +2819,7 @@ function bindEvents() {
     if (calcState.serviceValues && svcId in calcState.serviceValues) {
       delete calcState.serviceValues[svcId];
     }
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardServices();
     recalculateAndRender();
   });
@@ -2594,7 +2828,7 @@ function bindEvents() {
     if (!delBtn || !rateCard.services) return;
     const [removed] = rateCard.services.splice(Number(delBtn.dataset.sDelete), 1);
     if (removed && calcState.serviceValues) delete calcState.serviceValues[removed.id];
-    saveRateCard(rateCard);
+    persistRateCardToStorageAndCloud();
     renderRateCardServices();
     recalculateAndRender();
     showToast(`Removed "${removed?.name || 'option'}"`);
@@ -2604,7 +2838,7 @@ function bindEvents() {
   dom.ruleInputs.forEach((input) => {
     input.addEventListener('input', () => {
       rateCard.rules[input.dataset.rule] = sanitizePositive(input.value);
-      saveRateCard(rateCard);
+      persistRateCardToStorageAndCloud();
       renderDynamicRuleLabels();
       recalculateAndRender();
     });
@@ -2612,7 +2846,7 @@ function bindEvents() {
   dom.companyInputs.forEach((input) => {
     input.addEventListener('input', () => {
       rateCard.company[input.dataset.company] = input.value;
-      saveRateCard(rateCard);
+      persistRateCardToStorageAndCloud();
       renderDynamicRuleLabels();
       renderPriceListTab();
     });
@@ -2643,7 +2877,7 @@ function bindEvents() {
         containers: Array.isArray(parsed.containers) ? parsed.containers : rateCard.containers,
         containerRules: { ...(rateCard.containerRules || {}), ...(parsed.containerRules || {}) },
       };
-      saveRateCard(rateCard);
+      persistRateCardToStorageAndCloud();
       renderRateCardTab();
       renderDynamicRuleLabels();
       recalculateAndRender();
@@ -2656,6 +2890,7 @@ function bindEvents() {
   });
   dom.resetRatesBtn.addEventListener('click', () => {
     rateCard = resetRateCardStorage();
+    persistRateCardToStorageAndCloud();
     renderRateCardTab();
     renderDynamicRuleLabels();
     recalculateAndRender();
@@ -2706,65 +2941,150 @@ function bindEvents() {
 
     const delBtn = e.target.closest('[data-quote-delete]');
     if (delBtn) {
-      savedQuotes = savedQuotes.filter((q) => q.id !== delBtn.dataset.quoteDelete);
-      saveQuotesList(savedQuotes);
-      renderSavedQuotes();
-      showToast('Quote deleted');
+      const targetId = delBtn.dataset.quoteDelete;
+      const target = savedQuotes.find((q) => q.id === targetId);
+      if (target?.isCloud && cloudSession) {
+        deleteCloudQuote(targetId)
+          .then(() => {
+            savedQuotes = savedQuotes.filter((q) => q.id !== targetId);
+            renderSavedQuotes();
+            showToast('Quote deleted from cloud');
+          })
+          .catch((err) => showToast(`Delete failed: ${err?.message || 'Permission denied'}`));
+      } else {
+        savedQuotes = savedQuotes.filter((q) => q.id !== targetId);
+        saveQuotesList(savedQuotes);
+        renderSavedQuotes();
+        showToast('Quote deleted');
+      }
     }
   });
-  dom.clearQuotesBtn.addEventListener('click', () => {
+  dom.clearQuotesBtn.addEventListener('click', async () => {
     if (savedQuotes.length === 0) return;
+    if (cloudSession && currentMembership?.role === 'owner') {
+      try {
+        await Promise.all(savedQuotes.filter((q) => q.isCloud).map((q) => deleteCloudQuote(q.id)));
+      } catch (err) {
+        showToast(`Could not clear all cloud quotes: ${err?.message}`);
+      }
+    }
     savedQuotes = [];
     saveQuotesList(savedQuotes);
     renderSavedQuotes();
     showToast('Cleared quote history');
   });
 
-  // ==================== TEAM & USER ACCESS EVENTS ====================
+  // ==================== CLOUD AUTH & TEAM ACCESS EVENTS ====================
+  dom.openAuthBtn.addEventListener('click', () => openAuthModal({ mode: 'signin' }));
+  dom.closeAuthModalBtn.addEventListener('click', () => {
+    dom.authModal.classList.add('hidden');
+    if (window.location.hash.startsWith('#invite=')) {
+      history.replaceState(null, '', window.location.pathname);
+    }
+  });
+  dom.authModeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => setAuthModalMode(btn.dataset.authMode));
+  });
+  dom.authForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    dom.authErrorMsg.classList.add('hidden');
+    dom.authSuccessMsg.classList.add('hidden');
+    dom.authSubmitBtn.disabled = true;
+
+    const email = dom.authEmailInput.value.trim();
+    const password = dom.authPasswordInput.value;
+    const name = dom.authNameInput.value.trim();
+
+    try {
+      if (authModalMode === 'signup') {
+        const data = await signUpCloud({ email, password, name });
+        if (data?.session) {
+          dom.authModal.classList.add('hidden');
+          if (window.location.hash.startsWith('#invite=')) {
+            history.replaceState(null, '', window.location.pathname);
+          }
+          await syncFromCloudAfterAuth(data.session);
+          showToast(`Welcome! Signed in as ${currentMembership?.role || 'member'}`);
+        } else {
+          dom.authSuccessMsg.textContent =
+            'Account created! Please check your email inbox to confirm your address, then sign in.';
+          dom.authSuccessMsg.classList.remove('hidden');
+        }
+      } else {
+        const data = await signInCloud({ email, password });
+        dom.authModal.classList.add('hidden');
+        if (window.location.hash.startsWith('#invite=')) {
+          history.replaceState(null, '', window.location.pathname);
+        }
+        await syncFromCloudAfterAuth(data.session);
+        showToast(`Signed in as ${currentMembership?.name || email}`);
+      }
+    } catch (err) {
+      dom.authErrorMsg.textContent = err?.message || 'Authentication failed. Please try again.';
+      dom.authErrorMsg.classList.remove('hidden');
+    } finally {
+      dom.authSubmitBtn.disabled = false;
+    }
+  });
+
+  dom.signOutBtn.addEventListener('click', async () => {
+    await signOutCloud();
+    await syncFromCloudAfterAuth(null);
+    showToast('Signed out');
+  });
+
   dom.activeUserPill.addEventListener('click', () => {
-    const perms = getUserPermissions(getCurrentUser(accessState));
+    const perms = getUserPermissions(getEffectiveUser());
     if (perms.canManageTeam) {
       switchTab('access');
     } else {
-      showToast(`Signed in as ${getCurrentUser(accessState).name}`);
+      showToast(`Signed in as ${getEffectiveUser().name}`);
     }
   });
   dom.returnOwnerBtn.addEventListener('click', () => {
-    const owner = accessState.members.find((m) => m.role === 'owner') || accessState.members[0];
-    accessState.currentUserId = owner.id;
-    saveAccessState(accessState);
+    previewMemberOverride = null;
     renderTeamAccessTab();
-    showToast(`Switched back to ${owner.name}`);
+    showToast('Returned to Owner view');
   });
-  dom.inviteMemberForm.addEventListener('submit', (e) => {
+
+  dom.inviteMemberForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = dom.inviteNameInput.value.trim();
-    const contact = dom.inviteContactInput.value.trim();
+    const email = dom.inviteEmailInput.value.trim().toLowerCase();
+    const contact = dom.inviteContactInput.value.trim() || email;
     const role = dom.inviteRoleSelect.value;
-    if (!name || !contact) return;
+    if (!name || !email) return;
 
-    const newMember = {
-      id: `usr-${Date.now()}`,
-      name,
-      contact,
-      role,
-      status: 'invited',
-      invitedAt: new Date().toISOString(),
-      inviteCode: generateInviteCode(),
-    };
-    accessState.members.push(newMember);
-    saveAccessState(accessState);
-    renderTeamAccessTab();
+    try {
+      const created = await inviteCloudMember({
+        name,
+        email,
+        contact,
+        role,
+        inviteCode: generateInviteCode(),
+        invitedBy: cloudSession?.user?.id,
+      });
+      cloudTeamMembers.push(created);
+      renderTeamAccessTab();
 
-    latestInvitedMember = newMember;
-    dom.latestInviteName.textContent = `${newMember.name} (${ROLES[role].label})`;
-    dom.latestInviteUrlInput.value = buildInviteUrl(newMember, rateCard.company.name);
-    dom.latestInviteBox.classList.remove('hidden');
+      latestInvitedMember = created;
+      dom.latestInviteName.textContent = `${created.name} (${ROLES[role].label})`;
+      dom.latestInviteUrlInput.value = buildInviteUrl(
+        created,
+        rateCard.company.name,
+        PUBLIC_APP_URL
+      );
+      dom.latestInviteBox.classList.remove('hidden');
 
-    dom.inviteNameInput.value = '';
-    dom.inviteContactInput.value = '';
-    showToast(`Invite created for ${newMember.name}`);
+      dom.inviteNameInput.value = '';
+      dom.inviteEmailInput.value = '';
+      dom.inviteContactInput.value = '';
+      showToast(`☁ Invited ${created.name} — share link to activate on any device!`);
+    } catch (err) {
+      showToast(`Invite failed: ${err?.message || 'Email may already be invited'}`);
+    }
   });
+
   dom.copyInviteLinkBtn.addEventListener('click', () => {
     if (dom.latestInviteUrlInput.value) {
       copyTextSafe(dom.latestInviteUrlInput.value, 'Invite link copied!');
@@ -2772,90 +3092,83 @@ function bindEvents() {
   });
   dom.copyInviteWaBtn.addEventListener('click', () => {
     if (!latestInvitedMember) return;
-    const url = buildInviteUrl(latestInvitedMember, rateCard.company.name);
+    const url = buildInviteUrl(
+      latestInvitedMember,
+      rateCard.company.name,
+      PUBLIC_APP_URL
+    );
     const roleLabel = ROLES[latestInvitedMember.role]?.label || 'Member';
-    const msg = `Hi ${latestInvitedMember.name}, you've been invited to *${rateCard.company.name}* as *${roleLabel}*.\n\nOpen your invite link:\n${url}\n\nAccess Code: ${latestInvitedMember.inviteCode}`;
+    const msg = `Hi ${latestInvitedMember.name}, you've been invited to *${rateCard.company.name}* as *${roleLabel}*.\n\nOpen this link on your phone or computer and create a password with *${latestInvitedMember.email}*:\n${url}\n\nAccess Code: ${latestInvitedMember.invite_code || latestInvitedMember.inviteCode}`;
     copyTextSafe(msg, 'WhatsApp invite copied!');
   });
-  dom.teamMembersTableBody.addEventListener('change', (e) => {
+
+  dom.teamMembersTableBody.addEventListener('change', async (e) => {
     const memberId = e.target.dataset.memberRole;
     if (!memberId) return;
-    const member = accessState.members.find((m) => m.id === memberId);
-    if (!member) return;
-    member.role = e.target.value;
-    saveAccessState(accessState);
-    renderTeamAccessTab();
-    showToast(`Updated ${member.name}'s role to ${ROLES[member.role].label}`);
+    try {
+      const updated = await updateCloudMember(memberId, { role: e.target.value });
+      cloudTeamMembers = cloudTeamMembers.map((m) => (m.id === memberId ? updated : m));
+      renderTeamAccessTab();
+      showToast(`☁ Updated ${updated.name} to ${ROLES[updated.role].label}`);
+    } catch (err) {
+      showToast(`Role update failed: ${err?.message}`);
+      renderTeamAccessTab();
+    }
   });
-  dom.teamMembersTableBody.addEventListener('click', (e) => {
+
+  dom.teamMembersTableBody.addEventListener('click', async (e) => {
     const copyBtn = e.target.closest('[data-member-copy-link]');
     if (copyBtn) {
-      const member = accessState.members.find((m) => m.id === copyBtn.dataset.memberCopyLink);
-      if (member) copyTextSafe(buildInviteUrl(member, rateCard.company.name), `Invite link copied for ${member.name}`);
+      const member = cloudTeamMembers.find((m) => m.id === copyBtn.dataset.memberCopyLink);
+      if (member) {
+        copyTextSafe(
+          buildInviteUrl(member, rateCard.company.name, PUBLIC_APP_URL),
+          `Invite link copied for ${member.name}`
+        );
+      }
       return;
     }
     const previewBtn = e.target.closest('[data-member-preview]');
     if (previewBtn) {
-      const member = accessState.members.find((m) => m.id === previewBtn.dataset.memberPreview);
+      const member = cloudTeamMembers.find((m) => m.id === previewBtn.dataset.memberPreview);
       if (!member) return;
-      accessState.currentUserId = member.id;
-      saveAccessState(accessState);
+      previewMemberOverride = member;
       renderTeamAccessTab();
-      showToast(`Previewing workspace as ${member.name} (${ROLES[member.role].label})`);
+      showToast(`Previewing UI as ${member.name} (${ROLES[member.role].label})`);
       return;
     }
     const toggleBtn = e.target.closest('[data-member-toggle]');
     if (toggleBtn) {
-      const member = accessState.members.find((m) => m.id === toggleBtn.dataset.memberToggle);
+      const member = cloudTeamMembers.find((m) => m.id === toggleBtn.dataset.memberToggle);
       if (!member) return;
-      member.status = member.status === 'suspended' ? 'active' : 'suspended';
-      saveAccessState(accessState);
-      renderTeamAccessTab();
-      showToast(`${member.name} is now ${member.status}`);
+      const nextStatus = member.status === 'suspended' ? 'active' : 'suspended';
+      try {
+        const updated = await updateCloudMember(member.id, { status: nextStatus });
+        cloudTeamMembers = cloudTeamMembers.map((m) => (m.id === member.id ? updated : m));
+        renderTeamAccessTab();
+        showToast(`☁ ${updated.name} is now ${updated.status}`);
+      } catch (err) {
+        showToast(`Update failed: ${err?.message}`);
+      }
       return;
     }
     const remBtn = e.target.closest('[data-member-remove]');
     if (remBtn) {
       const id = remBtn.dataset.memberRemove;
-      accessState.members = accessState.members.filter((m) => m.id !== id);
-      if (accessState.currentUserId === id) accessState.currentUserId = accessState.members[0].id;
-      saveAccessState(accessState);
-      renderTeamAccessTab();
-      showToast('Member removed');
+      try {
+        await deleteCloudMember(id);
+        cloudTeamMembers = cloudTeamMembers.filter((m) => m.id !== id);
+        renderTeamAccessTab();
+        showToast('☁ Member removed');
+      } catch (err) {
+        showToast(`Remove failed: ${err?.message}`);
+      }
     }
-  });
-  dom.acceptInviteBtn.addEventListener('click', () => {
-    if (!pendingIncomingInvite) return;
-    let member = accessState.members.find((m) => m.inviteCode === pendingIncomingInvite.code);
-    if (!member) {
-      member = {
-        id: `usr-${Date.now()}`,
-        name: pendingIncomingInvite.name,
-        contact: pendingIncomingInvite.contact || 'Invited Member',
-        role: pendingIncomingInvite.role,
-        status: 'active',
-        invitedAt: new Date().toISOString(),
-        inviteCode: pendingIncomingInvite.code || generateInviteCode(),
-      };
-      accessState.members.push(member);
-    } else {
-      member.status = 'active';
-    }
-    accessState.currentUserId = member.id;
-    saveAccessState(accessState);
-    dom.inviteModal.classList.add('hidden');
-    history.replaceState(null, '', window.location.pathname);
-    renderTeamAccessTab();
-    showToast(`Welcome, ${member.name}!`);
-  });
-  dom.dismissInviteBtn.addEventListener('click', () => {
-    dom.inviteModal.classList.add('hidden');
-    history.replaceState(null, '', window.location.pathname);
   });
 }
 
 // ==================== BOOT ====================
-function init() {
+async function init() {
   routeMap = new InteractiveRouteMap(dom.routeMapContainer, {
     onPinDragEnd: handleMapPinDrag,
   });
@@ -2866,8 +3179,18 @@ function init() {
   renderPriceListTab();
   bindEvents();
   syncCalcInputsFromState();
-  checkIncomingInviteHash();
   resolveRouteDistances({ allowOnline: true, updateTolls: false });
+
+  // Cloud initialization: load live rate card & restore session
+  await loadInitialCloudRateCard();
+  const initialSession = await getCloudSession();
+  await syncFromCloudAfterAuth(initialSession);
+  onCloudAuthChange((event, session) => {
+    if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED') {
+      syncFromCloudAfterAuth(session);
+    }
+  });
+  checkIncomingInviteHash();
 }
 
 init();

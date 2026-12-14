@@ -114,16 +114,18 @@ export function generateInviteCode() {
   return out;
 }
 
-export function buildInviteUrl(member, companyName = 'HaulRate') {
+export function buildInviteUrl(member, companyName = 'HaulRate', publicBaseUrl = '') {
   const payload = {
     name: member.name,
-    contact: member.contact,
+    email: member.email || member.contact,
+    contact: member.contact || member.email,
     role: member.role,
-    code: member.inviteCode,
+    code: member.inviteCode || member.invite_code,
     company: companyName,
   };
   const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const base =
+    publicBaseUrl || `${window.location.origin}${window.location.pathname}`;
   return `${base}#invite=${encoded}`;
 }
 

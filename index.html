@@ -52,14 +52,17 @@
         </nav>
 
         <div class="user-switcher-wrap">
-          <button type="button" id="activeUserPill" class="user-pill" title="Active user & role">
-            <span class="user-avatar" id="activeUserAvatar">B</span>
+          <span class="cloud-pill" id="cloudStatusPill" title="Supabase cloud database sync">☁ Cloud</span>
+          <button type="button" id="openAuthBtn" class="btn-lala-primary sm">Sign In</button>
+          <button type="button" id="activeUserPill" class="user-pill hidden" title="Signed-in account">
+            <span class="user-avatar" id="activeUserAvatar">O</span>
             <span class="user-pill-info">
-              <strong id="activeUserName">Business Owner</strong>
-              <small id="activeUserRole">Owner / Admin</small>
+              <strong id="activeUserName">Guest</strong>
+              <small id="activeUserRole">Public Estimator</small>
             </span>
           </button>
-          <button type="button" id="returnOwnerBtn" class="return-owner-btn hidden" title="Switch back to Owner">↩ Owner</button>
+          <button type="button" id="returnOwnerBtn" class="return-owner-btn hidden" title="Exit role preview">↩ Owner</button>
+          <button type="button" id="signOutBtn" class="btn-ghost-sm hidden" title="Sign out">Sign Out</button>
         </div>
       </div>
     </header>
@@ -718,11 +721,15 @@
                     <input type="text" id="inviteNameInput" placeholder="e.g. Amirul Hakim" required />
                   </label>
                   <label class="field">
-                    <span>Email or WhatsApp Phone</span>
-                    <input type="text" id="inviteContactInput" placeholder="e.g. amirul@company.my / +6012..." required />
+                    <span>Email Address (For Login)</span>
+                    <input type="email" id="inviteEmailInput" placeholder="e.g. amirul@company.my" required />
                   </label>
                 </div>
                 <div class="invite-role-row">
+                  <label class="field" style="flex: 0 1 180px;">
+                    <span>WhatsApp / Phone (Optional)</span>
+                    <input type="text" id="inviteContactInput" placeholder="+6012-345 6789" />
+                  </label>
                   <label class="field flex-1">
                     <span>Access Role</span>
                     <select id="inviteRoleSelect">
@@ -731,7 +738,7 @@
                       <option value="owner">Owner / Admin (Full Access &amp; Rate Card Edit)</option>
                     </select>
                   </label>
-                  <button type="submit" class="btn-lala-primary">Generate Invite Link</button>
+                  <button type="submit" class="btn-lala-primary">Invite &amp; Get Link</button>
                 </div>
               </form>
 
@@ -769,7 +776,7 @@
                 </div>
               </div>
               <div class="local-sync-note">
-                <strong>Note:</strong> Invites &amp; roles are stored locally in this browser right now. Use <em>Preview As</em> below to test each role immediately, or deploy with a cloud database (e.g. Supabase) for live multi-device login.
+                <strong>☁ Live Supabase Cloud Sync:</strong> All invited accounts, roles, price lists, and saved quotes sync across every phone and computer. Suspending or removing a user revokes their access immediately via database security rules.
               </div>
             </div>
           </div>
@@ -801,16 +808,40 @@
         </div>
       </section>
 
-      <!-- Invite Acceptance Modal (shown when opening #invite=... link) -->
-      <div id="inviteModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inviteModalTitle">
+      <!-- Cloud Sign In / Sign Up / Accept Invite Modal -->
+      <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
         <div class="modal-card">
-          <span class="role-badge role-dispatcher" id="inviteModalRoleBadge">Dispatcher / Sales</span>
-          <h2 id="inviteModalTitle">You've been invited!</h2>
-          <p id="inviteModalDesc"></p>
-          <div class="modal-actions">
-            <button type="button" id="acceptInviteBtn" class="btn-lala-primary">Accept &amp; Enter Workspace</button>
-            <button type="button" id="dismissInviteBtn" class="btn-ghost-sm">Cancel</button>
+          <div class="modal-head-row">
+            <span class="role-badge role-owner" id="authModalBadge">☁ Supabase Cloud Account</span>
+            <button type="button" id="closeAuthModalBtn" class="stop-del-btn" aria-label="Close">✕</button>
           </div>
+          <h2 id="authModalTitle">Sign in to HaulRate</h2>
+          <p id="authModalDesc">Sign in to manage your live Rate Card, Saved Quotes, and Team across devices. The first account created automatically becomes <strong>Owner / Admin</strong>.</p>
+
+          <div class="auth-mode-tabs">
+            <button type="button" class="mini-pill active" data-auth-mode="signin">Sign In</button>
+            <button type="button" class="mini-pill" data-auth-mode="signup">Create Account</button>
+          </div>
+
+          <form id="authForm" class="invite-form">
+            <label class="field hidden" id="authNameField">
+              <span>Full Name</span>
+              <input type="text" id="authNameInput" placeholder="Your full name" />
+            </label>
+            <label class="field">
+              <span>Email Address</span>
+              <input type="email" id="authEmailInput" placeholder="you@company.my" required />
+            </label>
+            <label class="field">
+              <span>Password</span>
+              <input type="password" id="authPasswordInput" placeholder="Minimum 6 characters" minlength="6" required />
+            </label>
+            <div id="authErrorMsg" class="auth-error-msg hidden" role="alert"></div>
+            <div id="authSuccessMsg" class="auth-success-msg hidden" role="status"></div>
+            <div class="modal-actions">
+              <button type="submit" id="authSubmitBtn" class="btn-lala-primary" style="flex:1;">Sign In</button>
+            </div>
+          </form>
         </div>
       </div>
 
@@ -826,6 +857,7 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin=""></script>
   <script type="module" src="./src/app.js"></script>
 </body>
 </html>
