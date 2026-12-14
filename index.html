@@ -841,6 +841,20 @@
                   <textarea id="feedbackDescInput" class="feedback-textarea" rows="4" placeholder="Describe the issue, route, or improvement idea clearly..." required maxlength="4000"></textarea>
                 </label>
 
+                <!-- Screenshot / Photo Upload Dropzone -->
+                <div class="field">
+                  <span>Screenshots / Photos (Optional · up to 4 images, or paste with Ctrl+V / Cmd+V)</span>
+                  <label class="screenshot-dropzone" id="screenshotDropzone">
+                    <input type="file" id="feedbackFilesInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+                    <span class="dropzone-icon" aria-hidden="true">📷</span>
+                    <span class="dropzone-text">
+                      <strong>Click to attach photo / screenshot</strong> or drag &amp; drop / paste here
+                      <small>PNG, JPG, WebP · Auto-embedded into your GitHub Issue</small>
+                    </span>
+                  </label>
+                  <div id="feedbackThumbnails" class="screenshot-thumbs"></div>
+                </div>
+
                 <div class="compact-3-grid">
                   <label class="field">
                     <span>Priority</span>

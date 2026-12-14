@@ -280,3 +280,70 @@ export async function deleteCloudQuote(id) {
   const { error } = await sb.from('saved_quotes').delete().eq('id', id);
   if (error) throw error;
 }
+
+// ==================== ISSUE SCREENSHOTS STORAGE ====================
+async function compressImageIfNeeded(file) {
+  if (!file || file.size <= 1200 * 1024 || file.type === 'image/gif') {
+    return file;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxW = 1600;
+    const scale = bitmap.width > maxW ? maxW / bitmap.width : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.84)
+    );
+    if (blob && blob.size < file.size) {
+      return new File([blob], `${(file.name || 'screenshot').replace(/\.[^.]+$/, '')}.jpg`, {
+        type: 'image/jpeg',
+      });
+    }
+  } catch {
+    // Fall back to original file
+  }
+  return file;
+}
+
+export async function uploadIssueScreenshot(file) {
+  const sb = getSupabaseClient();
+  if (!sb) throw new Error('Cloud storage unavailable');
+  const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+  if (!allowed.includes(file.type)) {
+    throw new Error('Only PNG, JPG, WebP, or GIF images are supported.');
+  }
+
+  const readyFile = await compressImageIfNeeded(file);
+  if (readyFile.size > 5 * 1024 * 1024) {
+    throw new Error('Image is larger than 5 MB even after compression.');
+  }
+
+  const ext =
+    readyFile.type === 'image/png'
+      ? 'png'
+      : readyFile.type === 'image/webp'
+      ? 'webp'
+      : readyFile.type === 'image/gif'
+      ? 'gif'
+      : 'jpg';
+  const rand = Math.random().toString(36).slice(2, 8);
+  const path = `issues/${Date.now()}-${rand}.${ext}`;
+
+  const { error } = await sb.storage
+    .from('issue-screenshots')
+    .upload(path, readyFile, {
+      contentType: readyFile.type,
+      cacheControl: '31536000',
+      upsert: false,
+    });
+
+  if (error) throw error;
+
+  const { data } = sb.storage.from('issue-screenshots').getPublicUrl(path);
+  return data.publicUrl;
+}

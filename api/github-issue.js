@@ -27,11 +27,29 @@ function buildIssuePayload(body) {
   const reporterContact = String(body.reporterContact || 'Not provided').trim().slice(0, 120);
   const pageUrl = String(body.pageUrl || '').trim().slice(0, 300);
 
+  // Accept up to 4 verified HTTPS screenshot URLs
+  const screenshotUrls = Array.isArray(body.screenshotUrls)
+    ? body.screenshotUrls
+        .map((u) => String(u || '').trim())
+        .filter((u) => /^https:\/\/[a-z0-9.-]+\//i.test(u))
+        .slice(0, 4)
+    : [];
+
+  const screenshotsSection =
+    screenshotUrls.length > 0
+      ? [
+          '',
+          '### Screenshots / Photos',
+          ...screenshotUrls.map((url, idx) => `![Screenshot ${idx + 1}](${url})`),
+        ]
+      : [];
+
   const issueTitle = `[${meta.tag}] ${rawTitle}`;
   const issueBody = [
     `### ${meta.tag}`,
     '',
     rawDesc,
+    ...screenshotsSection,
     '',
     '---',
     `**Priority:** ${priority}`,

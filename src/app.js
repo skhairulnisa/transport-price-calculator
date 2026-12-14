@@ -48,6 +48,7 @@ import {
   fetchCloudQuotes,
   insertCloudQuote,
   deleteCloudQuote,
+  uploadIssueScreenshot,
 } from './cloud.js';
 import {
   loadRateCard,
@@ -125,6 +126,7 @@ let previewMemberOverride = null; // local UI preview when Owner clicks "Preview
 let authModalMode = 'signin'; // 'signin' | 'signup'
 let cloudRateSaveTimer = null;
 let feedbackType = 'improvement'; // 'improvement' | 'complaint' | 'pricing'
+let feedbackAttachments = []; // [{ id, file, previewUrl }]
 const GITHUB_REPO = 'skhairulnisa/transport-price-calculator';
 
 // Autocomplete controller state
@@ -328,6 +330,9 @@ const dom = {
   feedbackTypeBtns: document.querySelectorAll('[data-fb-type]'),
   feedbackTitleInput: document.getElementById('feedbackTitleInput'),
   feedbackDescInput: document.getElementById('feedbackDescInput'),
+  feedbackFilesInput: document.getElementById('feedbackFilesInput'),
+  screenshotDropzone: document.getElementById('screenshotDropzone'),
+  feedbackThumbnails: document.getElementById('feedbackThumbnails'),
   feedbackPrioritySelect: document.getElementById('feedbackPrioritySelect'),
   feedbackNameInput: document.getElementById('feedbackNameInput'),
   feedbackContactInput: document.getElementById('feedbackContactInput'),
@@ -1564,6 +1569,42 @@ function renderPriceListTab() {
           .join('')}
       </div>
     </div>
+
+    <!-- Trip, Round-Trip, Speed & Tax Rules -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Trip, Round-Trip, Urgency &amp; Tax Rules</h2>
+          <p class="card-desc">All active surcharge &amp; discount rules linked to the Calculator.</p>
+        </div>
+      </div>
+      <div class="pl-addons-grid">
+        <div class="pl-addon-card">
+          <div><strong>Round-Trip (Return Empty)</strong><small>Return leg distance rate</small></div>
+          <span class="pl-price">${rateCard.rules.returnEmptyPercent}% of km fare</span>
+        </div>
+        <div class="pl-addon-card">
+          <div><strong>Round-Trip (Backload)</strong><small>Return leg with cargo</small></div>
+          <span class="pl-price">${rateCard.rules.returnLoadedPercent}% of km fare</span>
+        </div>
+        <div class="pl-addon-card">
+          <div><strong>Express / Same-Day</strong><small>Priority dispatch surcharge</small></div>
+          <span class="pl-price">+${rateCard.rules.expressSurchargePercent}%</span>
+        </div>
+        <div class="pl-addon-card">
+          <div><strong>Night Urgent</strong><small>After-hours direct dispatch</small></div>
+          <span class="pl-price">+${rateCard.rules.urgentNightSurchargePercent}%</span>
+        </div>
+        <div class="pl-addon-card">
+          <div><strong>Fuel Surcharge</strong><small>Optional transport fuel fee</small></div>
+          <span class="pl-price">+${rateCard.rules.fuelSurchargePercent}%</span>
+        </div>
+        <div class="pl-addon-card">
+          <div><strong>Service Tax / SST</strong><small>Applied on freight charges</small></div>
+          <span class="pl-price">${rateCard.rules.sstPercent}%</span>
+        </div>
+      </div>
+    </div>
   `;
 }
 
@@ -1989,7 +2030,15 @@ function prefillFeedbackReporter() {
   }
 }
 
-function buildFallbackGithubIssueUrl({ type, priority, title, description, reporterName, reporterContact }) {
+function buildFallbackGithubIssueUrl({
+  type,
+  priority,
+  title,
+  description,
+  reporterName,
+  reporterContact,
+  screenshotUrls = [],
+}) {
   const tagMap = {
     improvement: { label: 'enhancement', tag: 'Improvement' },
     complaint: { label: 'bug', tag: 'Complaint / Bug' },
@@ -1997,10 +2046,19 @@ function buildFallbackGithubIssueUrl({ type, priority, title, description, repor
   };
   const meta = tagMap[type] || tagMap.improvement;
   const issueTitle = `[${meta.tag}] ${title}`;
+  const screenshotsSection =
+    screenshotUrls.length > 0
+      ? [
+          '',
+          '### Screenshots / Photos',
+          ...screenshotUrls.map((url, idx) => `![Screenshot ${idx + 1}](${url})`),
+        ]
+      : [];
   const issueBody = [
     `### ${meta.tag}`,
     '',
     description,
+    ...screenshotsSection,
     '',
     '---',
     `**Priority:** ${priority}`,
@@ -2014,6 +2072,54 @@ function buildFallbackGithubIssueUrl({ type, priority, title, description, repor
     labels: meta.label,
   });
   return `https://github.com/${GITHUB_REPO}/issues/new?${params.toString()}`;
+}
+
+function addFeedbackFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) =>
+    ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(f.type)
+  );
+  if (files.length === 0) {
+    showToast('Please select PNG, JPG, WebP, or GIF images.');
+    return;
+  }
+  const remaining = Math.max(0, 4 - feedbackAttachments.length);
+  if (remaining === 0) {
+    showToast('Maximum 4 screenshots per issue.');
+    return;
+  }
+  files.slice(0, remaining).forEach((file) => {
+    feedbackAttachments.push({
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    });
+  });
+  renderFeedbackThumbnails();
+}
+
+function clearFeedbackAttachments() {
+  feedbackAttachments.forEach((a) => URL.revokeObjectURL(a.previewUrl));
+  feedbackAttachments = [];
+  if (dom.feedbackFilesInput) dom.feedbackFilesInput.value = '';
+  renderFeedbackThumbnails();
+}
+
+function renderFeedbackThumbnails() {
+  if (!dom.feedbackThumbnails) return;
+  if (feedbackAttachments.length === 0) {
+    dom.feedbackThumbnails.innerHTML = '';
+    return;
+  }
+  dom.feedbackThumbnails.innerHTML = feedbackAttachments
+    .map(
+      (att, idx) => `
+      <div class="thumb-item">
+        <img src="${att.previewUrl}" alt="Screenshot ${idx + 1}" />
+        <button type="button" class="thumb-remove-btn" data-remove-att="${escapeHtml(att.id)}" title="Remove photo">✕</button>
+      </div>
+    `
+    )
+    .join('');
 }
 
 async function loadGithubIssues() {
@@ -3363,6 +3469,49 @@ function bindEvents() {
 
   dom.refreshIssuesBtn.addEventListener('click', () => loadGithubIssues());
 
+  // Screenshot file picker, drag-and-drop & clipboard paste
+  dom.feedbackFilesInput.addEventListener('change', (e) => {
+    if (e.target.files?.length) addFeedbackFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  dom.screenshotDropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dom.screenshotDropzone.classList.add('dragover');
+  });
+  dom.screenshotDropzone.addEventListener('dragleave', () => {
+    dom.screenshotDropzone.classList.remove('dragover');
+  });
+  dom.screenshotDropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dom.screenshotDropzone.classList.remove('dragover');
+    if (e.dataTransfer?.files?.length) addFeedbackFiles(e.dataTransfer.files);
+  });
+
+  document.addEventListener('paste', (e) => {
+    const feedbackPanel = document.getElementById('tab-feedback');
+    if (!feedbackPanel?.classList.contains('active')) return;
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageFiles = items
+      .filter((it) => it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imageFiles.length > 0) {
+      addFeedbackFiles(imageFiles);
+      showToast(`Pasted ${imageFiles.length} screenshot${imageFiles.length > 1 ? 's' : ''}`);
+    }
+  });
+
+  dom.feedbackThumbnails.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-remove-att]');
+    if (!btn) return;
+    const id = btn.dataset.removeAtt;
+    const found = feedbackAttachments.find((a) => a.id === id);
+    if (found) URL.revokeObjectURL(found.previewUrl);
+    feedbackAttachments = feedbackAttachments.filter((a) => a.id !== id);
+    renderFeedbackThumbnails();
+  });
+
   dom.feedbackForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const payload = {
@@ -3373,15 +3522,28 @@ function bindEvents() {
       reporterName: dom.feedbackNameInput.value.trim() || currentMembership?.name || 'Anonymous',
       reporterContact: dom.feedbackContactInput.value.trim() || currentMembership?.email || '',
       pageUrl: window.location.href,
+      screenshotUrls: [],
     };
 
     if (!payload.title || !payload.description) return;
 
     dom.feedbackSubmitBtn.disabled = true;
-    dom.feedbackSubmitBtn.textContent = 'Submitting…';
     dom.feedbackResultBox.classList.add('hidden');
 
     try {
+      // Upload attached screenshots to Supabase Storage first
+      if (feedbackAttachments.length > 0) {
+        dom.feedbackSubmitBtn.textContent = `Uploading ${feedbackAttachments.length} photo${feedbackAttachments.length > 1 ? 's' : ''}…`;
+        const uploadedUrls = [];
+        for (const att of feedbackAttachments) {
+          const url = await uploadIssueScreenshot(att.file);
+          uploadedUrls.push(url);
+        }
+        payload.screenshotUrls = uploadedUrls;
+      }
+
+      dom.feedbackSubmitBtn.textContent = 'Submitting to GitHub…';
+
       const res = await fetch('/api/github-issue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3394,7 +3556,7 @@ function bindEvents() {
       if (res.ok && data?.created) {
         dom.feedbackResultBox.innerHTML = `
           <div class="latest-invite-title">
-            ✅ Created GitHub Issue <strong>#${data.number}</strong>!
+            ✅ Created GitHub Issue <strong>#${data.number}</strong>${payload.screenshotUrls.length > 0 ? ` with ${payload.screenshotUrls.length} screenshot(s)` : ''}!
           </div>
           <div class="invite-link-row">
             <a href="${escapeHtml(data.url)}" target="_blank" rel="noopener noreferrer" class="btn-lala-primary sm" style="text-decoration:none;">View Issue #${data.number} on GitHub ↗</a>
@@ -3403,6 +3565,7 @@ function bindEvents() {
         dom.feedbackResultBox.classList.remove('hidden');
         dom.feedbackTitleInput.value = '';
         dom.feedbackDescInput.value = '';
+        clearFeedbackAttachments();
         showToast(`Created GitHub Issue #${data.number}!`);
         loadGithubIssues();
         return;
@@ -3412,8 +3575,8 @@ function bindEvents() {
         data?.prefillUrl || buildFallbackGithubIssueUrl(payload);
       dom.feedbackResultBox.innerHTML = `
         <div class="latest-invite-title">
-          <strong>Almost ready for 1-click auto-submit:</strong> Your formatted GitHub issue is ready below.
-          ${data?.needsToken ? '<br><small style="color:var(--ink-secondary);">Owner tip: Add <code>GITHUB_ISSUES_TOKEN</code> in Vercel Environment Variables to post automatically without opening GitHub.</small>' : ''}
+          <strong>Your GitHub issue${payload.screenshotUrls.length > 0 ? ` (with ${payload.screenshotUrls.length} uploaded photo${payload.screenshotUrls.length > 1 ? 's' : ''})` : ''} is ready!</strong>
+          ${data?.needsToken ? '<br><small style="color:var(--ink-secondary);">Owner tip: Add <code>GITHUB_ISSUES_TOKEN</code> in Vercel Environment Variables to post directly with 1 click (no GitHub login needed).</small>' : ''}
         </div>
         <div class="invite-link-row">
           <a href="${escapeHtml(fallbackUrl)}" target="_blank" rel="noopener noreferrer" class="btn-lala-primary sm" style="text-decoration:none;">Open &amp; Create Issue on GitHub ↗</a>
@@ -3422,16 +3585,18 @@ function bindEvents() {
       dom.feedbackResultBox.classList.remove('hidden');
       window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
       showToast('Opened pre-filled GitHub Issue');
-    } catch {
+    } catch (err) {
       const fallbackUrl = buildFallbackGithubIssueUrl(payload);
       dom.feedbackResultBox.innerHTML = `
-        <div class="latest-invite-title">Ready to post on GitHub:</div>
+        <div class="latest-invite-title">
+          ${err?.message ? `<span style="color:var(--danger);">${escapeHtml(err.message)}</span><br>` : ''}
+          Ready to post on GitHub:
+        </div>
         <div class="invite-link-row">
           <a href="${escapeHtml(fallbackUrl)}" target="_blank" rel="noopener noreferrer" class="btn-lala-primary sm" style="text-decoration:none;">Open &amp; Create Issue on GitHub ↗</a>
         </div>
       `;
       dom.feedbackResultBox.classList.remove('hidden');
-      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
     } finally {
       dom.feedbackSubmitBtn.disabled = false;
       dom.feedbackSubmitBtn.textContent = 'Submit to GitHub Issues';
